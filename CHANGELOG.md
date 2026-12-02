@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-## Unreleased
-
 ### Added
 - **ink says what's new after an update.** The first time the reader opens after ink was updated, the status bar names the release's main changes, taken from this changelog, and links to its release notes on GitHub. A click on it opens them; any key, or ten seconds, puts the usual status bar back, and every key still does its usual job. It never blocks the reader, never touches the network, and stays quiet in `--plain` output, pipes, slides and subcommands. ink remembers the last version it ran as in a `last-version` file next to the config. `[behavior] update_notice = false` turns it off.
 
@@ -16,7 +14,6 @@
 ### Fixed
 - **Multi-line `$$ … $$` blocks whose lines start with `+`, `-` or `*` render as math.** Such lines were read as list items, so the formula broke into a bullet list and `\!` lost its backslash. A `$$` block spanning several lines is now treated as a block, as GitHub does; inside code blocks it is left alone.
 - **Link hints say when a link has no letter.** Only `a` to `z` can label a link, so when more than 26 different links and footnotes were on screen, `f` silently left the rest out while a click still followed them. `f` now tells you how many have no letter, and you can click them or scroll so fewer are in view.
-
 
 ## 0.15.0 — 2026-11-08
 
