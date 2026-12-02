@@ -94,6 +94,8 @@ Thanks to everyone who has sent a pull request:
 - [@narma](https://github.com/narma) for honouring `--width full` and wide column counts in the reader ([#34](https://github.com/borghei/ink/pull/34))
 - [@feraxhp](https://github.com/feraxhp) for richer code highlighting in the terminal theme ([#33](https://github.com/borghei/ink/pull/33))
 - [@marcelmanz](https://github.com/marcelmanz) for `gg` to jump to the top ([#46](https://github.com/borghei/ink/pull/46))
+- [@xuoe](https://github.com/xuoe) for the Nix flake ([#64](https://github.com/borghei/ink/pull/64))
+- [@Oseenix](https://github.com/Oseenix) for two-dimensional display math and wide mermaid diagrams ([#66](https://github.com/borghei/ink/pull/66), [#67](https://github.com/borghei/ink/pull/67))
 
 ## License
 
