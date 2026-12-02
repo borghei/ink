@@ -13,6 +13,11 @@
 |---|---|
 | `dark` | Default on dark terminals |
 | `light` | Default on light terminals |
+| `github` | `github-dark` or `github-light`, whichever matches the terminal background, like `auto` |
+| `github-dark` | Markdown as github.com shows it in dark mode. Headings in the text color, GitHub's alert colors and code colors. |
+| `github-light` | The same in light mode. `light` is GitHub-flavored too but colors each heading level; this one is GitHub as it is. |
+| `vscode-dark` | VS Code's default Dark Modern, with Dark+ colors for headings and code |
+| `vscode-light` | VS Code's default Light Modern, with Light+ colors for headings and code |
 | `dracula` | |
 | `catppuccin` | |
 | `nord` | |
@@ -44,7 +49,7 @@ One catch: muted text (borders, link URLs, comments) uses "bright black". A few 
 
 With no theme set, ink asks the terminal for its background color through an OSC 11 query. Nearly every modern terminal answers, and tmux passes it through. ink picks `light` or `dark` to match. When the terminal doesn't answer it tries `COLORFGBG`, then falls back to `dark`.
 
-An explicit `--theme` or `theme =` in the config always wins and skips the query.
+An explicit `--theme` or `theme =` in the config always wins and skips the query. The one exception is `github`, which asks the same way and picks `github-dark` or `github-light`. It is saved as `github`, so it keeps following the background. ink only asks the terminal at startup, so if you switch to `github` in the picker from another theme it goes by `COLORFGBG`, or dark, until the next launch.
 
 `ink doctor` shows which theme was picked and why.
 
@@ -87,7 +92,7 @@ Every color is one of:
 | `"ansi:0"` to `"ansi:15"` | The same palette colors by number |
 | `"default"` | The terminal's own foreground or background |
 
-`code_theme` picks the syntax-highlighting theme for code blocks. Use `"ansi"` for the terminal palette, or any [syntect default theme](https://docs.rs/syntect/latest/syntect/highlighting/struct.ThemeSet.html#method.load_defaults) such as `"base16-ocean.dark"`, `"InspiredGitHub"` or `"Solarized (light)"`.
+`code_theme` picks the syntax-highlighting theme for code blocks. Use `"ansi"` for the terminal palette, `"github-dark"`, `"github-light"`, `"vscode-dark"` or `"vscode-light"` for the code colors of those themes, or any [syntect default theme](https://docs.rs/syntect/latest/syntect/highlighting/struct.ThemeSet.html#method.load_defaults) such as `"base16-ocean.dark"`, `"InspiredGitHub"` or `"Solarized (light)"`.
 
 ### Template
 

@@ -302,10 +302,10 @@ pub fn run() -> Result<()> {
     theme::caps::set_tui_level(theme::caps::color_enabled(cli.color, true));
 
     let (theme, theme_origin) = theme_choice(&cli.theme, &user_config);
-    // `auto` asks the terminal for its background colour (OSC 11) once, now,
-    // before anything owns the screen. Only with a terminal on both ends:
-    // the reply arrives on stdin, and a pipe would never answer.
-    if theme == "auto" && uses_background(&cli, color) {
+    // `auto` and `github` ask the terminal for its background colour (OSC 11)
+    // once, now, before anything owns the screen. Only with a terminal on both
+    // ends: the reply arrives on stdin, and a pipe would never answer.
+    if theme::follows_background(&theme) && uses_background(&cli, color) {
         theme::detect::init_background(stdout_tty && std::io::stdin().is_terminal());
     }
 
@@ -640,10 +640,11 @@ pub enum ThemeOrigin {
     Auto,
 }
 
-/// Will this run draw with the `auto` theme's colours? Only then is the
-/// terminal worth asking for its background: `ink doctor` reports it, the
-/// reader and `--plain` draw with it when colour is on. `--list-themes` and
-/// the other subcommands never look at it.
+/// Will this run draw with the colours of a theme that follows the background
+/// (`auto`, `github`)? Only then is the terminal worth asking for its
+/// background: `ink doctor` reports it, the reader and `--plain` draw with it
+/// when colour is on. `--list-themes` and the other subcommands never look at
+/// it.
 fn uses_background(cli: &Cli, plain_color: bool) -> bool {
     match cli.command {
         Some(Commands::Doctor { .. }) => true,
@@ -735,7 +736,8 @@ fn config_init(force: bool) -> Result<()> {
 pub(crate) const STARTER_CONFIG: &str = r#"# ink configuration
 # https://github.com/borghei/ink
 
-# Color theme: dark, light, dracula, catppuccin, nord, tokyo-night, gruvbox, solarized, terminal
+# Color theme: dark, light, github, github-dark, github-light, vscode-dark,
+# vscode-light, dracula, catppuccin, nord, tokyo-night, gruvbox, solarized, terminal
 # theme = "catppuccin"
 
 # Max rendering width: columns, or "narrow", "wide", "full" (or --width)

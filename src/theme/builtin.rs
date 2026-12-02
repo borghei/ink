@@ -103,6 +103,212 @@ pub fn light() -> Theme {
     }
 }
 
+/// Markdown as github.com renders it (Primer, light). GitHub draws every
+/// heading in the text colour and tells levels apart by size; ink keeps h1–h3
+/// in the text colour too (their markers differ), softens h4–h5 a little and
+/// gives h6 GitHub's own muted grey. Unlike `light`, nothing is rainbow.
+pub fn github_light() -> Theme {
+    let c = |s: &str| s.to_string();
+    Theme {
+        name: c("github-light"),
+        code_theme: c(crate::highlight::GITHUB_LIGHT_CODE_THEME),
+        colors: ThemeColors {
+            bg: Some(c("#ffffff")),
+            fg: c("#1f2328"),
+            heading1: c("#1f2328"),
+            heading2: c("#1f2328"),
+            heading3: c("#1f2328"),
+            heading4: c("#424a53"),
+            heading5: c("#424a53"),
+            heading6: c("#59636e"),
+            bold: c("#1f2328"),
+            italic: c("#1f2328"),
+            strikethrough: c("#59636e"),
+            code_fg: c("#1f2328"),
+            code_bg: c("#eff1f3"), // GitHub's 12% grey tint, flattened onto white
+            code_block_bg: c("#f6f8fa"),
+            link: c("#0969da"),
+            link_url: c("#59636e"),
+            // GitHub's quote bar is a thick #d1d9e0 stripe; a one-cell line
+            // needs the stronger border grey to stay visible.
+            blockquote_bar: c("#818b98"),
+            blockquote_text: c("#59636e"),
+            list_bullet: c("#1f2328"),
+            list_number: c("#1f2328"),
+            table_border: c("#d1d9e0"),
+            table_header: c("#1f2328"),
+            hr: c("#d1d9e0"),
+            task_done: c("#0969da"),
+            task_pending: c("#59636e"),
+            search_match: c("#9a6700"),
+            search_current: c("#d1242f"),
+            selection_bg: Some(c("#b6e3ff")),
+            selection_fg: Some(c("#1f2328")),
+            status_bar_bg: c("#e6eaef"),
+            status_bar_fg: c("#59636e"),
+            toc_active: c("#0969da"),
+            toc_inactive: c("#59636e"),
+            admonition_note: c("#0969da"),
+            admonition_warning: c("#9a6700"),
+            admonition_tip: c("#1a7f37"),
+            admonition_important: c("#8250df"),
+            admonition_caution: c("#d1242f"),
+        },
+    }
+}
+
+/// Markdown as github.com renders it in dark mode. Headings as in
+/// [`github_light`]; bold is pure white so it stands out from the text.
+pub fn github_dark() -> Theme {
+    let c = |s: &str| s.to_string();
+    Theme {
+        name: c("github-dark"),
+        code_theme: c(crate::highlight::GITHUB_DARK_CODE_THEME),
+        colors: ThemeColors {
+            bg: Some(c("#0d1117")),
+            fg: c("#f0f6fc"),
+            heading1: c("#f0f6fc"),
+            heading2: c("#f0f6fc"),
+            heading3: c("#f0f6fc"),
+            heading4: c("#d1d7e0"),
+            heading5: c("#d1d7e0"),
+            heading6: c("#9198a1"),
+            bold: c("#ffffff"),
+            italic: c("#f0f6fc"),
+            strikethrough: c("#9198a1"),
+            code_fg: c("#f0f6fc"),
+            code_bg: c("#1f232a"), // GitHub's 20% grey tint, flattened onto the page
+            code_block_bg: c("#151b23"),
+            link: c("#4493f8"),
+            link_url: c("#9198a1"),
+            blockquote_bar: c("#656c76"),
+            blockquote_text: c("#9198a1"),
+            list_bullet: c("#f0f6fc"),
+            list_number: c("#f0f6fc"),
+            table_border: c("#3d444d"),
+            table_header: c("#f0f6fc"),
+            hr: c("#3d444d"),
+            task_done: c("#4493f8"),
+            task_pending: c("#9198a1"),
+            search_match: c("#d29922"),
+            search_current: c("#f85149"),
+            selection_bg: Some(c("#1f4a85")),
+            selection_fg: Some(c("#f0f6fc")),
+            status_bar_bg: c("#212830"),
+            status_bar_fg: c("#9198a1"),
+            toc_active: c("#4493f8"),
+            toc_inactive: c("#9198a1"),
+            admonition_note: c("#4493f8"),
+            admonition_warning: c("#d29922"),
+            admonition_tip: c("#3fb950"),
+            admonition_important: c("#ab7df8"),
+            admonition_caution: c("#f85149"),
+        },
+    }
+}
+
+/// VS Code's default dark theme, Dark Modern: its editor, status bar, link
+/// and selection colours. Headings and inline code take the colours VS Code
+/// gives them while you edit markdown (Dark+ tokens), one per level.
+pub fn vscode_dark() -> Theme {
+    let c = |s: &str| s.to_string();
+    Theme {
+        name: c("vscode-dark"),
+        code_theme: c(crate::highlight::VSCODE_DARK_CODE_THEME),
+        colors: ThemeColors {
+            bg: Some(c("#1f1f1f")),
+            fg: c("#cccccc"),
+            heading1: c("#569cd6"),
+            heading2: c("#4ec9b0"),
+            heading3: c("#c586c0"),
+            heading4: c("#dcdcaa"),
+            heading5: c("#ce9178"),
+            heading6: c("#b5cea8"),
+            bold: c("#ffffff"),
+            italic: c("#cccccc"),
+            strikethrough: c("#6e7681"),
+            code_fg: c("#ce9178"),
+            code_bg: c("#2b2b2b"),
+            code_block_bg: c("#2b2b2b"),
+            link: c("#4daafc"),
+            link_url: c("#9d9d9d"),
+            blockquote_bar: c("#616161"),
+            blockquote_text: c("#9d9d9d"),
+            list_bullet: c("#6796e6"),
+            list_number: c("#6796e6"),
+            table_border: c("#454545"),
+            table_header: c("#569cd6"),
+            hr: c("#454545"),
+            task_done: c("#89d185"),
+            task_pending: c("#6e7681"),
+            search_match: c("#cca700"),
+            search_current: c("#f48771"),
+            selection_bg: Some(c("#264f78")),
+            selection_fg: Some(c("#ffffff")),
+            status_bar_bg: c("#181818"),
+            status_bar_fg: c("#cccccc"),
+            toc_active: c("#4daafc"),
+            toc_inactive: c("#9d9d9d"),
+            admonition_note: c("#3794ff"),
+            admonition_warning: c("#cca700"),
+            admonition_tip: c("#89d185"),
+            admonition_important: c("#b180d7"),
+            admonition_caution: c("#f14c4c"),
+        },
+    }
+}
+
+/// VS Code's default light theme, Light Modern, with Light+ token colours
+/// for headings and inline code.
+pub fn vscode_light() -> Theme {
+    let c = |s: &str| s.to_string();
+    Theme {
+        name: c("vscode-light"),
+        code_theme: c(crate::highlight::VSCODE_LIGHT_CODE_THEME),
+        colors: ThemeColors {
+            bg: Some(c("#ffffff")),
+            fg: c("#3b3b3b"),
+            heading1: c("#800000"),
+            heading2: c("#267f99"),
+            heading3: c("#af00db"),
+            heading4: c("#795e26"),
+            heading5: c("#0000ff"),
+            heading6: c("#098658"),
+            bold: c("#1f1f1f"),
+            italic: c("#3b3b3b"),
+            strikethrough: c("#6e7681"),
+            code_fg: c("#a31515"),
+            code_bg: c("#e0e0e0"), // textPreformat's 12% black, flattened onto white
+            code_block_bg: c("#f8f8f8"),
+            link: c("#005fb8"),
+            link_url: c("#767676"),
+            // Light Modern's quote border (#e5e5e5) vanishes as a one-cell line.
+            blockquote_bar: c("#6e7681"),
+            blockquote_text: c("#616161"),
+            list_bullet: c("#0451a5"),
+            list_number: c("#0451a5"),
+            table_border: c("#cecece"),
+            table_header: c("#0000ff"),
+            hr: c("#cecece"),
+            task_done: c("#388a34"),
+            task_pending: c("#6e7681"),
+            search_match: c("#bf8803"),
+            search_current: c("#e51400"),
+            selection_bg: Some(c("#add6ff")),
+            selection_fg: Some(c("#3b3b3b")),
+            status_bar_bg: c("#f8f8f8"),
+            status_bar_fg: c("#3b3b3b"),
+            toc_active: c("#005fb8"),
+            toc_inactive: c("#767676"),
+            admonition_note: c("#1a85ff"),
+            admonition_warning: c("#bf8803"),
+            admonition_tip: c("#388a34"),
+            admonition_important: c("#652d90"),
+            admonition_caution: c("#e51400"),
+        },
+    }
+}
+
 pub fn dracula() -> Theme {
     Theme {
         name: "dracula".to_string(),

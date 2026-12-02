@@ -434,19 +434,34 @@ fn parse_graph(src: &Source) -> Option<(Graph, String)> {
     Some((g, src.title.clone().unwrap_or_else(|| kind.to_string())))
 }
 
-/// The colour of data series `i`: the six heading colours, which every
-/// built-in theme keeps distinct (and which map to six different colours in
-/// a 16-colour terminal), repeating after [`canvas::SERIES`].
+/// The colour of data series `i`, repeating after [`canvas::SERIES`]: the
+/// six heading colours when they are all different. A theme whose headings
+/// share a colour, as GitHub's do, gives its five admonition colours and its
+/// h1 colour instead.
 fn series_color(theme: &Theme, i: u8) -> &String {
     let c = &theme.colors;
-    match i % canvas::SERIES {
-        0 => &c.heading1,
-        1 => &c.heading2,
-        2 => &c.heading3,
-        3 => &c.heading4,
-        4 => &c.heading5,
-        _ => &c.heading6,
-    }
+    let headings = [
+        &c.heading1,
+        &c.heading2,
+        &c.heading3,
+        &c.heading4,
+        &c.heading5,
+        &c.heading6,
+    ];
+    let distinct = (1..headings.len()).all(|k| !headings[..k].contains(&headings[k]));
+    let palette = if distinct {
+        headings
+    } else {
+        [
+            &c.admonition_note,
+            &c.admonition_tip,
+            &c.admonition_important,
+            &c.admonition_warning,
+            &c.admonition_caution,
+            &c.heading1,
+        ]
+    };
+    palette[usize::from(i % canvas::SERIES)]
 }
 
 /// Colour and attributes for a canvas cell class.

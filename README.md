@@ -34,7 +34,7 @@ ink renders markdown in your terminal: code, tables, images, diagrams and math, 
 - **Math and emoji.** LaTeX renders as Unicode (`√(b² - 4ac)`) and `:rocket:` becomes 🚀.
 - **Made for reading.** Search, a table of contents you can filter, tabs, a file browser, link hints, footnotes that open in a popup, and watch mode.
 - **Select and copy.** Keyboard or mouse selection, copy a section as markdown, and it works over SSH and tmux.
-- **9 themes.** Including `terminal`, which follows your terminal's own color scheme. Or write your own.
+- **14 themes.** GitHub and VS Code looks, and `terminal`, which follows your terminal's own color scheme. Or write your own.
 - **Pager mode.** `ink --plain` pages long output, prints clean text into pipes and handles `--line-range`, fzf previews and git diffs.
 - **Safe with untrusted files.** Escape sequences are stripped, and remote images stay off unless you ask for them.
 

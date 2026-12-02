@@ -179,18 +179,10 @@ struct CodeHint {
     source: String,
 }
 
-/// Available themes for the theme picker.
-const THEME_LIST: &[&str] = &[
-    "dark",
-    "light",
-    "dracula",
-    "catppuccin",
-    "nord",
-    "tokyo-night",
-    "gruvbox",
-    "solarized",
-    "terminal",
-];
+/// Available themes for the theme picker: the built-ins, in display order.
+/// `github` is listed, previewed and saved by that name; it picks its light
+/// or dark variant from the terminal background, like `auto`.
+const THEME_LIST: &[&str] = theme::BUILTIN_THEMES;
 
 /// How the document viewer exited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

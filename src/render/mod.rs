@@ -1008,7 +1008,10 @@ pub fn render_theme_picker(
     let border_color = theme::hex_to_color(&t.colors.table_border);
 
     let popup_width = 26u16;
-    let popup_height = (themes.len() as u16) + 4;
+    // On a short terminal the list scrolls to keep the selection in view.
+    let popup_height = (themes.len() as u16 + 4).min(area.height);
+    let rows = usize::from(popup_height.saturating_sub(2)).max(1);
+    let scroll = selected.saturating_sub(rows - 1) as u16;
     let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let y = area.y + (area.height.saturating_sub(popup_height)) / 2;
     let popup_area = Rect::new(x, y, popup_width, popup_height);
@@ -1056,7 +1059,10 @@ pub fn render_theme_picker(
         )
         .style(Style::default().bg(bg));
 
-    frame.render_widget(Paragraph::new(lines).block(block), popup_area);
+    frame.render_widget(
+        Paragraph::new(lines).block(block).scroll((scroll, 0)),
+        popup_area,
+    );
 }
 
 #[cfg(test)]
