@@ -38,8 +38,8 @@ struct Tab {
     /// `content` line maps back to a line of the file; `None` when that
     /// mapping is not known to hold.
     line_offset: Option<usize>,
+    /// The laid-out document. Drawing converts only the lines on screen.
     styled_lines: Vec<crate::layout::StyledLine>,
-    ratatui_lines: Vec<Line<'static>>,
     /// Per-line rendered text. Selection columns, clipboard extraction, and
     /// hint placement all measure against these.
     plain: Vec<String>,
@@ -48,7 +48,8 @@ struct Tab {
     /// Every footnote's text, for the footnote popup.
     footnotes: Vec<crate::layout::FootnoteSpec>,
     /// Per-line text, lowercased once, for allocation-free search scans.
-    lowered: Vec<String>,
+    /// Built on the first search, not for every tab and layout.
+    lowered: std::cell::OnceCell<Vec<String>>,
     scroll_offset: usize,
     toc: TocState,
     /// Every top-level heading's anchor text (`LayoutHeading::anchor`) and
@@ -92,6 +93,43 @@ struct NavEntry {
     source: Arc<str>,
     mtime: Option<SystemTime>,
     scroll_offset: usize,
+}
+
+impl Tab {
+    /// Per-line text, lowercased, for search: built the first time it is
+    /// asked for. Per span, joined with a separator no typed query can
+    /// contain, and lowercased char by char — the same algorithm the
+    /// highlighter uses. A query that straddled a span boundary used to
+    /// count as a match that nothing highlighted; now count and highlight
+    /// agree by construction.
+    fn lowered(&self) -> &[String] {
+        self.lowered.get_or_init(|| {
+            self.styled_lines
+                .iter()
+                .map(|line| {
+                    let mut joined = String::new();
+                    for (i, span) in line.spans.iter().enumerate() {
+                        if i > 0 {
+                            joined.push('\u{1}');
+                        }
+                        joined.extend(span.text.chars().flat_map(char::to_lowercase));
+                    }
+                    joined
+                })
+                .collect()
+        })
+    }
+}
+
+/// Find the search query in `tab` again (a key typed, the tab rebuilt or
+/// switched to). Without a query there is nothing to find, and the search
+/// index is not built.
+fn rescan(search: &mut SearchState, tab: &Tab) {
+    if search.query.is_empty() {
+        search.matches.clear();
+    } else {
+        search.update_matches(tab.lowered());
+    }
 }
 
 impl NavEntry {
@@ -782,7 +820,7 @@ impl<'g> Reader<'g> {
         tab.toc.update_selection_in(
             tab.scroll_offset,
             view.viewport_height as usize,
-            tab.ratatui_lines.len(),
+            tab.styled_lines.len(),
         );
         Ok(None)
     }
@@ -1074,8 +1112,7 @@ impl<'g> Reader<'g> {
             }
             Action::SearchInput(c) => {
                 self.search.push_char(c);
-                self.search
-                    .update_matches(&self.tabs[self.active_tab].lowered);
+                rescan(&mut self.search, &self.tabs[self.active_tab]);
                 // Auto-jump to first match
                 if let Some(line) = self.search.current_line() {
                     self.tabs[self.active_tab].scroll_offset = line.min(max_scroll);
@@ -1083,8 +1120,7 @@ impl<'g> Reader<'g> {
             }
             Action::SearchBackspace => {
                 self.search.pop_char();
-                self.search
-                    .update_matches(&self.tabs[self.active_tab].lowered);
+                rescan(&mut self.search, &self.tabs[self.active_tab]);
                 if let Some(line) = self.search.current_line() {
                     self.tabs[self.active_tab].scroll_offset = line.min(max_scroll);
                 }
@@ -1152,8 +1188,7 @@ impl<'g> Reader<'g> {
                     self.theme_gen,
                     self.graphics,
                 );
-                self.search
-                    .update_matches(&self.tabs[self.active_tab].lowered);
+                rescan(&mut self.search, &self.tabs[self.active_tab]);
             }
 
             // Help overlay
@@ -1301,8 +1336,7 @@ impl<'g> Reader<'g> {
                     self.theme_gen,
                     self.graphics,
                 );
-                self.search
-                    .update_matches(&self.tabs[self.active_tab].lowered);
+                rescan(&mut self.search, &self.tabs[self.active_tab]);
                 self.flash = msg.map(|m| (m, Instant::now()));
             }
 
@@ -1344,8 +1378,7 @@ impl<'g> Reader<'g> {
             self.theme_gen,
             self.graphics,
         );
-        self.search
-            .update_matches(&self.tabs[self.active_tab].lowered);
+        rescan(&mut self.search, &self.tabs[self.active_tab]);
         Ok(())
     }
 
@@ -1371,7 +1404,7 @@ impl<'g> Reader<'g> {
                     self.theme_gen,
                     self.graphics,
                 );
-                self.search.update_matches(&tab.lowered);
+                rescan(&mut self.search, tab);
             }
             tab.toc.update_selection(tab.scroll_offset);
             tab.toc.focus();
@@ -1588,7 +1621,7 @@ impl<'g> Reader<'g> {
         }
 
         let tab = &self.tabs[self.active_tab];
-        let total_lines = tab.ratatui_lines.len();
+        let total_lines = tab.styled_lines.len();
         let max_scroll = total_lines.saturating_sub(viewport_height as usize);
         Ok(View {
             viewport_height,
@@ -1632,8 +1665,7 @@ impl<'g> Reader<'g> {
                         self.active_tab = self.active_tab.min(self.tabs.len() - 1);
                         self.tabs[self.active_tab].toc.visible = toc_visible;
                     }
-                    self.search
-                        .update_matches(&self.tabs[self.active_tab].lowered);
+                    rescan(&mut self.search, &self.tabs[self.active_tab]);
                     self.file_missing = false;
                     self.dirty = true;
                 }
@@ -1648,8 +1680,7 @@ impl<'g> Reader<'g> {
                         self.theme_gen,
                         self.graphics,
                     );
-                    self.search
-                        .update_matches(&self.tabs[self.active_tab].lowered);
+                    rescan(&mut self.search, &self.tabs[self.active_tab]);
                     if self.file_missing {
                         self.file_missing = false;
                     }
@@ -1681,8 +1712,7 @@ impl<'g> Reader<'g> {
                     self.theme_gen,
                     self.graphics,
                 );
-                self.search
-                    .update_matches(&self.tabs[self.active_tab].lowered);
+                rescan(&mut self.search, &self.tabs[self.active_tab]);
                 self.dirty = true;
             }
         }
@@ -1815,12 +1845,11 @@ impl<'g> Reader<'g> {
         self.doc_rect = doc_area;
 
         // Render document (with search highlights and selection)
-        render::render_document_with_search(
+        render::render_styled_document_with_search(
             frame,
             doc_area,
-            &tab.ratatui_lines,
+            &tab.styled_lines,
             tab.scroll_offset,
-            view.total_lines,
             &self.search,
             self.selection.sel.as_ref(),
             &tab.plain,
@@ -2292,7 +2321,7 @@ fn reload_tab(
             .nth(nth)?;
         Some((h.line_index as isize + delta).max(0) as usize)
     });
-    let max_scroll = tab.ratatui_lines.len().saturating_sub(viewport);
+    let max_scroll = tab.styled_lines.len().saturating_sub(viewport);
     tab.scroll_offset = same_heading.unwrap_or(scroll).min(max_scroll);
     tab.toc.update_selection(tab.scroll_offset);
 }
@@ -2387,7 +2416,7 @@ fn jump_to_heading(tab: &mut Tab, nav: &mut NavHistory, i: usize, viewport: usiz
     let Some(h) = tab.toc.headings.get(i) else {
         return;
     };
-    let max_scroll = tab.ratatui_lines.len().saturating_sub(viewport);
+    let max_scroll = tab.styled_lines.len().saturating_sub(viewport);
     let line = h.line_index.saturating_sub(1).min(max_scroll);
     if line != tab.scroll_offset {
         nav.record(NavEntry::of(tab));
@@ -2397,7 +2426,7 @@ fn jump_to_heading(tab: &mut Tab, nav: &mut NavHistory, i: usize, viewport: usiz
     // still the one the reader asked for.
     tab.toc.pinned = Some((i, line));
     tab.toc
-        .update_selection_in(line, viewport, tab.ratatui_lines.len());
+        .update_selection_in(line, viewport, tab.styled_lines.len());
 }
 
 /// The markdown source of the section the viewport currently starts in, plus a
@@ -2714,7 +2743,7 @@ fn find_heading<'a>(texts: impl IntoIterator<Item = &'a str>, fragment: &str) ->
 fn heading_scroll(tab: &Tab, fragment: &str, viewport: usize) -> Option<usize> {
     let anchors = &tab.anchors;
     let i = find_heading(anchors.iter().map(|(text, _)| text.as_str()), fragment)?;
-    let max_scroll = tab.ratatui_lines.len().saturating_sub(viewport);
+    let max_scroll = tab.styled_lines.len().saturating_sub(viewport);
     Some(anchors[i].1.saturating_sub(1).min(max_scroll))
 }
 
@@ -2756,7 +2785,7 @@ fn restore_nav_entry(
     }
     tab.scroll_offset = entry
         .scroll_offset
-        .min(tab.ratatui_lines.len().saturating_sub(1));
+        .min(tab.styled_lines.len().saturating_sub(1));
 }
 
 /// Load another document into `tab`. The TOC stays open or closed as the
@@ -2948,24 +2977,6 @@ fn build_tab(
             }
         })
         .collect();
-    let ratatui_lines = render::styled_lines_to_ratatui(&styled_lines, &args.theme);
-    // Per-span, joined with a separator no typed query can contain, and
-    // lowercased char-by-char — the same algorithm the highlighter uses. A
-    // query that straddled a span boundary used to count as a match that
-    // nothing highlighted; now count and highlight agree by construction.
-    let lowered: Vec<String> = styled_lines
-        .iter()
-        .map(|line| {
-            let mut joined = String::new();
-            for (i, span) in line.spans.iter().enumerate() {
-                if i > 0 {
-                    joined.push('\u{1}');
-                }
-                joined.extend(span.text.chars().flat_map(char::to_lowercase));
-            }
-            joined
-        })
-        .collect();
 
     let (word_count, reading_time) = stats::document_stats(&content);
 
@@ -3000,11 +3011,10 @@ fn build_tab(
         content,
         line_offset,
         styled_lines,
-        ratatui_lines,
         plain,
         code_blocks,
         footnotes,
-        lowered,
+        lowered: std::cell::OnceCell::new(),
         scroll_offset: 0,
         toc,
         anchors,
@@ -3215,11 +3225,10 @@ mod section_tests {
             content: content.into(),
             line_offset: Some(0),
             styled_lines: Vec::new(),
-            ratatui_lines: Vec::new(),
             plain,
             code_blocks: Vec::new(),
             footnotes: Vec::new(),
-            lowered: Vec::new(),
+            lowered: std::cell::OnceCell::new(),
             scroll_offset: scroll,
             toc,
             anchors,
@@ -3396,6 +3405,25 @@ mod section_tests {
         build_tab(src, "t.md", &test_args(), 80, 0, &graphics)
     }
 
+    /// The search index is built by the first search, not with the tab,
+    /// and finds what the document shows.
+    #[test]
+    fn the_search_index_is_built_on_the_first_search() {
+        let t = built("# Title\n\nSome **Bold** text\n\nother line\n");
+        let mut search = SearchState::new();
+        rescan(&mut search, &t);
+        assert!(t.lowered.get().is_none(), "built without a query");
+        search.query = "bold text".to_string();
+        rescan(&mut search, &t);
+        assert!(t.lowered.get().is_some());
+        // "Bold" and " text" are separate spans: no match across them.
+        assert!(search.matches.is_empty());
+        search.query = "some".to_string();
+        rescan(&mut search, &t);
+        assert_eq!(search.matches.len(), 1);
+        assert!(t.plain[search.matches[0].line_index].contains("Some"));
+    }
+
     /// The display line `#fragment` scrolls to, or `None`.
     fn anchor_line(t: &Tab, fragment: &str) -> Option<usize> {
         let i = find_heading(t.anchors.iter().map(|(a, _)| a.as_str()), fragment)?;
@@ -3515,7 +3543,7 @@ mod section_tests {
     #[test]
     fn anchor_scroll_lands_like_heading_jumps() {
         let mut t = tab(DOC, HEADINGS, 0);
-        t.ratatui_lines = vec![Line::default(); 40];
+        t.styled_lines = vec![crate::layout::StyledLine::empty(); 40];
         assert_eq!(heading_scroll(&t, "beta", 10), Some(19));
         assert_eq!(heading_scroll(&t, "alpha-sub", 10), Some(13));
         // Clamped so the last screen stays full.
@@ -3731,7 +3759,7 @@ mod section_tests {
             );
             assert!(t.toc.visible && t.toc.nav.focused, "{anchor:?}");
             assert_eq!(t.built_width, effective_width(120, true), "{anchor:?}");
-            let len = t.ratatui_lines.len();
+            let len = t.styled_lines.len();
             assert!(len > viewport);
             assert_eq!(t.scroll_offset, len - viewport, "{anchor:?}");
             assert_eq!(
@@ -3747,7 +3775,7 @@ mod section_tests {
         t.scroll_offset = usize::MAX / 2;
         rebuild_tab(&mut t, &args, 200, viewport, 0, &graphics);
         assert_eq!(t.mtime, mtime);
-        assert_eq!(t.scroll_offset, t.ratatui_lines.len() - viewport);
+        assert_eq!(t.scroll_offset, t.styled_lines.len() - viewport);
         // Keep-offset ignores headings moving; re-anchoring follows them.
         let shifted = format!("# New\n\nadded\n\n{doc}");
         let at_h20 = |t: Tab| scrolled_to(t, "H20");
@@ -3813,7 +3841,7 @@ mod section_tests {
     #[test]
     fn a_toc_jump_is_recorded_in_history_and_marks_the_heading() {
         let mut t = tab(DOC, HEADINGS, 0);
-        t.ratatui_lines = vec![Line::default(); 40];
+        t.styled_lines = vec![crate::layout::StyledLine::empty(); 40];
         let mut nav = NavHistory::default();
         jump_to_heading(&mut t, &mut nav, 3, 10);
         assert_eq!(t.scroll_offset, 19);
