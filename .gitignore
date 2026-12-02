@@ -4,3 +4,5 @@
 .DS_Store
 .claude/
 /result
+/docs/changelog.html
+__pycache__/
