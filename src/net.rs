@@ -52,14 +52,22 @@ fn content_client() -> &'static Client {
                 _ => attempt.error("redirect to private or unresolvable host"),
             }
         });
-        Client::builder()
+        let builder = Client::builder()
             .timeout(Duration::from_secs(10))
             .connect_timeout(Duration::from_secs(5))
             .redirect(policy)
-            .dns_resolver(Arc::new(PublicOnly))
-            .user_agent(USER_AGENT)
-            .build()
-            .expect("http client")
+            .user_agent(USER_AGENT);
+        // Through a proxy, the proxy resolves the image's host, so a check
+        // here would guard nothing; and the resolver would be asked for the
+        // proxy's own name, refusing `localhost:3128` or a company proxy on
+        // a private address. The host check before each fetch and on every
+        // redirect still applies.
+        let builder = if proxy_configured(|k| std::env::var_os(k)) {
+            builder
+        } else {
+            builder.dns_resolver(Arc::new(PublicOnly))
+        };
+        builder.build().expect("http client")
     })
 }
 
@@ -82,6 +90,20 @@ impl reqwest::dns::Resolve for PublicOnly {
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
+}
+
+/// Whether the environment names a proxy, as reqwest reads it.
+fn proxy_configured(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|k| var(k).is_some_and(|v| !v.is_empty()))
 }
 
 /// `addrs` if every one is public; an error if any is not, or if there are
@@ -280,10 +302,36 @@ mod tests {
     }
 
     #[test]
+    fn a_proxy_in_the_environment_is_noticed() {
+        let env = |set: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                set.iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
+        assert!(!proxy_configured(env(&[])));
+        assert!(!proxy_configured(env(&[("HTTPS_PROXY", "")])));
+        assert!(proxy_configured(env(&[(
+            "https_proxy",
+            "http://localhost:3128"
+        )])));
+        assert!(proxy_configured(env(&[(
+            "ALL_PROXY",
+            "socks5://proxy.corp:1080"
+        )])));
+        assert!(!proxy_configured(env(&[("NO_PROXY", "*")])));
+    }
+
+    #[test]
     fn the_client_itself_will_not_connect_to_a_private_answer() {
         // Past the up-front check (as after a rebinding answer), the client's
         // own resolver must still refuse: the error is the resolver's, not a
-        // refused connection to port 9.
+        // refused connection to port 9. (Through a proxy there is no
+        // resolver to test: see `content_client`.)
+        if proxy_configured(|k| std::env::var_os(k)) {
+            return;
+        }
         let err = content_client()
             .get("http://localhost:9/x.png")
             .send()

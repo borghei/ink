@@ -7,15 +7,24 @@
 //! drops like any unused note. Only the label changes, so every line keeps
 //! its number and source line mapping holds.
 //!
-//! A definition is recognised the way comrak's block parser does: `[^label]:`
-//! at most three spaces in, the label free of `]`, spaces, tabs and line
-//! breaks, outside fenced code, optionally inside block quotes. A definition
-//! this pass can't see (deep inside a list item, say) is left alone, which
-//! only keeps the old behaviour for it; text that is not a definition is
-//! never touched.
+//! Which lines are definitions is comrak's call, not a guess: a cheap scan
+//! finds lines that look like one (`[^label]:` after any quote or list
+//! markers), and only when two share a label does comrak parse the document
+//! to say which of them sit inside a paragraph, code, raw HTML, a heading or
+//! a table. Those are text, and are never touched; the rest are the
+//! definitions comrak took out of the tree. Counting happens after that, so
+//! a look-alike in a code block can't make a real definition the "second".
 
+use comrak::nodes::{AstNode, NodeValue};
 use std::borrow::Cow;
 use std::collections::HashSet;
+
+/// A line that looks like a footnote definition: its 1-based number, and the
+/// byte range of its label in the source.
+struct Candidate {
+    line: usize,
+    label: (usize, usize),
+}
 
 /// `source` with the second and later definitions of each footnote label
 /// renamed out of the way. Borrowed when there is nothing to rename.
@@ -23,46 +32,29 @@ pub fn keep_first(source: &str) -> Cow<'_, str> {
     if !source.contains("[^") {
         return Cow::Borrowed(source);
     }
-    let mut seen: HashSet<String> = HashSet::new();
-    // Byte ranges of the labels to rename, in order.
-    let mut dups: Vec<(usize, usize)> = Vec::new();
-    // Open code fence: (char, run length).
-    let mut code: Option<(char, usize)> = None;
-    let mut at = 0;
-    for line in source.split_inclusive('\n') {
-        let start = at;
-        at += line.len();
-        let body = line.trim_end_matches(['\n', '\r']);
-        let quoted = quote_prefix_len(body);
-        let rest = &body[quoted..];
-        let indent = rest.len() - rest.trim_start_matches(' ').len();
-        let text = &rest[indent..];
-        if let Some((ch, len)) = code {
-            let run = text.chars().take_while(|&c| c == ch).count();
-            if indent <= 3 && run >= len && text[run..].trim().is_empty() {
-                code = None;
-            }
-            continue;
-        }
-        if indent > 3 {
-            continue;
-        }
-        if let Some(f) = super::display_math::code_fence_open(text) {
-            code = Some(f);
-            continue;
-        }
-        if let Some(label) = definition_label(text) {
-            // comrak folds case when it matches labels.
-            if !seen.insert(label.to_lowercase()) {
-                let from = start + quoted + indent + 2;
-                dups.push((from, from + label.len()));
-            }
-        }
+    let candidates = candidates(source);
+    // Without two look-alikes sharing a label there is nothing to decide,
+    // and no reason to parse.
+    let mut labels = HashSet::new();
+    let repeats = candidates
+        .iter()
+        .any(|c| !labels.insert(source[c.label.0..c.label.1].to_lowercase()));
+    if !repeats {
+        return Cow::Borrowed(source);
     }
+    let held = lines_held_by_text_blocks(source);
+    let mut seen: HashSet<String> = HashSet::new();
+    let dups: Vec<(usize, usize)> = candidates
+        .into_iter()
+        .filter(|c| !held.get(c.line).copied().unwrap_or(false))
+        // comrak folds case when it matches labels.
+        .filter(|c| !seen.insert(source[c.label.0..c.label.1].to_lowercase()))
+        .map(|c| c.label)
+        .collect();
     if dups.is_empty() {
         return Cow::Borrowed(source);
     }
-    let mut out = String::with_capacity(source.len() + dups.len() * 16);
+    let mut out = String::with_capacity(source.len() + dups.len() * 24);
     let mut copied = 0;
     let mut n = 0;
     for (from, to) in dups {
@@ -84,6 +76,66 @@ pub fn keep_first(source: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Every line that opens like a footnote definition once quote and list
+/// markers are set aside, at most three spaces further in.
+fn candidates(source: &str) -> Vec<Candidate> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    for (i, line) in source.split_inclusive('\n').enumerate() {
+        let start = at;
+        at += line.len();
+        let body = line.trim_end_matches(['\n', '\r']);
+        let skip = container_prefix_len(body);
+        let rest = &body[skip..];
+        let indent = rest.len() - rest.trim_start_matches(' ').len();
+        if indent > 3 {
+            continue;
+        }
+        if let Some(label) = definition_label(&rest[indent..]) {
+            let from = start + skip + indent + 2;
+            found.push(Candidate {
+                line: i + 1,
+                label: (from, from + label.len()),
+            });
+        }
+    }
+    found
+}
+
+/// Per 1-based line number, whether comrak put that line in a paragraph,
+/// code block, raw HTML block, heading, table, rule or frontmatter: text,
+/// whatever it looks like. Footnote definitions are left out (comrak takes
+/// them out of the tree, and hangs the notes it keeps back at the end).
+fn lines_held_by_text_blocks(source: &str) -> Vec<bool> {
+    let arena = comrak::Arena::new();
+    let root = comrak::parse_document(&arena, source, &super::options_for(source));
+    let mut held = vec![false; source.lines().count() + 2];
+    let mut stack: Vec<&AstNode> = vec![root];
+    while let Some(node) = stack.pop() {
+        let data = node.data.borrow();
+        let text_block = match data.value {
+            NodeValue::FootnoteDefinition(_) => continue,
+            NodeValue::Paragraph
+            | NodeValue::CodeBlock(_)
+            | NodeValue::HtmlBlock(_)
+            | NodeValue::Heading(_)
+            | NodeValue::Table(_)
+            | NodeValue::ThematicBreak
+            | NodeValue::FrontMatter(_) => true,
+            _ => false,
+        };
+        if text_block {
+            let (a, b) = (data.sourcepos.start.line, data.sourcepos.end.line);
+            for line in a..=b.min(held.len() - 1) {
+                held[line] = true;
+            }
+        } else {
+            stack.extend(node.children());
+        }
+    }
+    held
+}
+
 /// The label of a footnote definition that `text` (a line with its indent
 /// removed) opens, as comrak's scanner reads it: `[^`, one or more characters
 /// other than `]`, space, tab, CR, LF and NUL, then `]:`.
@@ -93,20 +145,36 @@ fn definition_label(text: &str) -> Option<&str> {
     (end > 0 && inner[end..].starts_with("]:")).then(|| &inner[..end])
 }
 
-/// Bytes of block-quote markers (`>`, each with up to three spaces before
-/// and one after) at the start of `line`.
-fn quote_prefix_len(line: &str) -> usize {
+/// Bytes of block-quote markers (`>` and one space) and list markers
+/// (`-`, `+`, `*`, or `1.`/`1)` and the spaces after them), each with up to
+/// three spaces before it, at the start of `line`.
+fn container_prefix_len(line: &str) -> usize {
     let mut at = 0;
     loop {
         let rest = &line[at..];
         let indent = rest.len() - rest.trim_start_matches(' ').len();
-        if indent > 3 || !rest[indent..].starts_with('>') {
+        if indent > 3 {
             return at;
         }
-        at += indent + 1;
-        if line[at..].starts_with(' ') {
-            at += 1;
+        let after = &rest[indent..];
+        let marker = if after.starts_with(['>', '-', '+', '*']) {
+            1
+        } else {
+            let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+            if (1..=9).contains(&digits) && after[digits..].starts_with(['.', ')']) {
+                digits + 1
+            } else {
+                return at;
+            }
+        };
+        let tail = &after[marker..];
+        let quote = after.starts_with('>');
+        // A list marker needs a space after it (`-x` is text).
+        if !quote && !tail.starts_with(' ') {
+            return at;
         }
+        let spaces = tail.len() - tail.trim_start_matches(' ').len();
+        at += indent + marker + if quote { spaces.min(1) } else { spaces.min(4) };
     }
 }
 
@@ -148,6 +216,40 @@ mod tests {
             keep_first(src),
             "[^a]: one\n\n> [^a~unused-duplicate-1]: quoted\n"
         );
+    }
+
+    /// Look-alikes inside code (in a list item, or a fence with a `> ```
+    /// line in it) or raw HTML are text, and stay exactly as written.
+    #[test]
+    fn look_alikes_comrak_reads_as_text_are_left_alone() {
+        for src in [
+            "[^a]: one\n\n```\ntext\n> ```\n[^a]: in code\n```\n",
+            "[^a]: one\n\n- ```\n  [^a]: code in list\n  ```\n",
+            "[^a]: one\n\n1. ```\n   [^a]: code in list\n   ```\n",
+            "[^a]: one\n\n<pre>\n[^a]: pre\n</pre>\n",
+            "[^a]: one\n\n<div>\n[^a]: in html\n</div>\n",
+            "x[^a]\n\nsome text\n    [^a]: lazy continuation\n\n[^a]: one\n",
+        ] {
+            let out = keep_first(src);
+            assert!(!out.contains("unused-duplicate"), "{src:?} -> {out:?}");
+        }
+    }
+
+    /// A look-alike before the real first definition must not count as the
+    /// first: the real second one is still the one renamed.
+    #[test]
+    fn a_look_alike_in_code_does_not_take_first_place() {
+        let src = "x[^a]\n\n```\n[^a]: code\n```\n\n[^a]: one\n\n[^a]: two\n";
+        let out = keep_first(src);
+        assert!(out.contains("```\n[^a]: code\n```"), "{out}");
+        assert!(out.contains("\n[^a]: one\n"), "{out}");
+        assert!(out.contains("[^a~unused-duplicate-1]: two"), "{out}");
+    }
+
+    #[test]
+    fn definitions_in_list_items_count() {
+        let src = "x[^a]\n\n[^a]: one\n\n- [^a]: in a list\n";
+        assert!(keep_first(src).contains("- [^a~unused-duplicate-1]: in a list"));
     }
 
     #[test]
