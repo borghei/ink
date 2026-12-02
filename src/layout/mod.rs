@@ -9,7 +9,6 @@ use crate::image::ImageMode;
 use crate::theme::Theme;
 use crate::Spacing;
 use comrak::nodes::{AstNode, ListType, NodeValue};
-use syntect::easy::HighlightLines;
 use syntect::highlighting::ThemeSet;
 use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
@@ -240,6 +239,9 @@ pub(crate) fn layout_document_opts<'a>(
     wide_tables: Option<WideTables>,
     highlight: bool,
 ) -> LayoutResult {
+    if highlight {
+        prewarm_code(root, &theme.code_theme);
+    }
     let mut lines: Vec<StyledLine> = Vec::new();
     let headings = std::cell::RefCell::new(Vec::new());
     let image_specs = std::cell::RefCell::new(Vec::new());
@@ -1131,6 +1133,32 @@ fn expand_tabs(text: &str) -> String {
     out
 }
 
+/// Highlight the document's code blocks on worker threads before the layout
+/// walks it, so the walk finds them in the highlight cache (on a rebuild
+/// they are there already). The blocks and their text are taken exactly as
+/// [`layout_code_block`] takes them; one it ends up not drawing (inside an
+/// HTML block, say) only costs the work.
+fn prewarm_code<'a>(root: &'a AstNode<'a>, code_theme: &str) {
+    let mut blocks: Vec<(String, String)> = Vec::new();
+    for node in root.descendants() {
+        if let NodeValue::CodeBlock(cb) = &node.data.borrow().value {
+            let lang = cb.info.split_whitespace().next().unwrap_or("");
+            if lang == crate::parser::frontmatter::FENCE_INFO || lang == "math" || lang == "mermaid"
+            {
+                continue;
+            }
+            blocks.push((lang.to_string(), expand_tabs(&cb.literal)));
+        }
+    }
+    crate::highlight::prewarm(
+        blocks
+            .iter()
+            .map(|(lang, literal)| (lang.as_str(), literal.as_str()))
+            .collect(),
+        code_theme,
+    );
+}
+
 fn layout_code_block(info: &str, literal: &str, ctx: &LayoutContext, lines: &mut Vec<StyledLine>) {
     let lang = info.split_whitespace().next().unwrap_or("");
     let start_line = lines.len();
@@ -1224,66 +1252,55 @@ fn layout_code_block(info: &str, literal: &str, ctx: &LayoutContext, lines: &mut
     }
     lines.push(header);
 
-    // Syntax-highlighted code lines
-    let syntax = ctx
-        .syntax_set
-        .find_syntax_by_token(lang)
-        .unwrap_or_else(|| ctx.syntax_set.find_syntax_plain_text());
-
-    let highlight_theme = ctx
-        .theme_set
-        .themes
-        .get(&ctx.theme.code_theme)
-        .or_else(|| ctx.theme_set.themes.get("base16-ocean.dark"))
-        .unwrap_or_else(|| ctx.theme_set.themes.values().next().unwrap());
-
-    let mut highlighter = HighlightLines::new(syntax, highlight_theme);
+    // Syntax-highlighted code lines, from the cache when this code was
+    // highlighted before in this code theme.
+    let highlighted = ctx
+        .highlight
+        .then(|| crate::highlight::highlight_code(lang, &ctx.theme.code_theme, literal));
     let border_style = SpanStyle {
         fg: Some(ctx.theme.colors.table_border.clone()),
         ..Default::default()
     };
+    let plain_style = SpanStyle {
+        fg: Some(ctx.theme.colors.code_fg.clone()),
+        ..Default::default()
+    };
 
-    for code_line in LinesWithEndings::from(literal) {
-        // Build the highlighted spans for this source line.
-        let mut content: Vec<StyledSpan> = Vec::new();
-        if !ctx.highlight {
-            // Colourless output: the same text as one span. Wrapping counts
-            // columns across spans, so the lines break in the same places.
-            let text = code_line.trim_end_matches('\n');
-            if !text.is_empty() {
-                content.push(StyledSpan {
-                    text: text.to_string(),
+    for (i, code_line) in LinesWithEndings::from(literal).enumerate() {
+        // Build the spans for this source line. Without highlighting (or
+        // where syntect failed on the line) it is one span in the code
+        // colour; wrapping counts columns across spans, so the text breaks
+        // in the same places either way.
+        let tokens = highlighted
+            .as_ref()
+            .and_then(|h| h.lines.get(i))
+            .and_then(Option::as_ref);
+        let content: Vec<StyledSpan> = match tokens {
+            Some(tokens) => tokens
+                .iter()
+                .map(|(color, range)| StyledSpan {
+                    text: code_line[range.start as usize..range.end as usize].to_string(),
                     style: SpanStyle {
-                        fg: Some(ctx.theme.colors.code_fg.clone()),
+                        fg: Some(
+                            crate::highlight::token_color(*color)
+                                .unwrap_or_else(|| ctx.theme.colors.fg.clone()),
+                        ),
                         ..Default::default()
                     },
-                });
-            }
-        } else if let Ok(ranges) = highlighter.highlight_line(code_line, ctx.syntax_set) {
-            for (style, text) in ranges {
-                let trimmed = text.trim_end_matches('\n');
-                if !trimmed.is_empty() {
-                    content.push(StyledSpan {
-                        text: trimmed.to_string(),
-                        style: SpanStyle {
-                            fg: Some(
-                                crate::highlight::token_color(style.foreground)
-                                    .unwrap_or_else(|| ctx.theme.colors.fg.clone()),
-                            ),
-                            ..Default::default()
-                        },
-                    });
+                })
+                .collect(),
+            None => {
+                let text = code_line.trim_end_matches('\n');
+                if text.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![StyledSpan {
+                        text: text.to_string(),
+                        style: plain_style.clone(),
+                    }]
                 }
             }
-        } else {
-            content.push(StyledSpan {
-                text: code_line.trim_end_matches('\n').to_string(),
-                style: SpanStyle {
-                    fg: Some(ctx.theme.colors.code_fg.clone()),
-                    ..Default::default()
-                },
-            });
-        }
+        };
 
         // Wrap long lines to the box interior and draw a closed right border,
         // padding each visual line so the border stays aligned.
@@ -3193,5 +3210,121 @@ mod footnotes {
                 assert!(!n.contains('\u{202E}'), "{n:?}");
             }
         }
+    }
+}
+
+/// The highlight cache must never change what is drawn: not on a warm
+/// layout, not after the parallel pre-pass, not after a theme change.
+#[cfg(test)]
+mod highlight_cache {
+    use super::*;
+    use comrak::{parse_document, Arena};
+
+    type Drawn = Vec<Vec<(String, Option<String>)>>;
+
+    /// Each test's code is its own (`tag`), so no other test can have
+    /// warmed the cache for it: the first layout here is a cold one.
+    fn doc(tag: &str, blocks: usize) -> String {
+        let mut src = String::from("# Code\n\n");
+        for i in 0..blocks {
+            src.push_str(&format!(
+                "```rust\n/* {tag} {i}: a comment\n   over two lines */\nfn f{i}() -> &'static str {{\n\tlet s = \"{tag}\"; // {i}\n    s\n}}\n```\n\n"
+            ));
+            src.push_str(&format!(
+                "```python\ndef g{i}():\n    \"\"\"{tag}\"\"\"\n    return [x for x in range({i})]\n```\n\n"
+            ));
+            src.push_str(&format!(
+                "- in a list\n\n  ```sh\n  echo {tag}-{i} | tr a-z A-Z\n  ```\n\n"
+            ));
+        }
+        src.push_str(&format!(
+            "note[^n]\n\n[^n]: ```js\n    const n = '{tag}';\n    ```\n"
+        ));
+        src
+    }
+
+    /// Every display line as (text, colour) pairs, footnotes included.
+    /// `bypass`: highlight from scratch, never touching the cache.
+    fn layout(src: &str, theme: &str, bypass: bool) -> Drawn {
+        crate::highlight::BYPASS_CACHE.set(bypass);
+        let arena = Arena::new();
+        let root = parse_document(&arena, src, &crate::parser::options());
+        let theme = crate::theme::resolve_theme(theme);
+        let r = layout_document(
+            root,
+            &theme,
+            60,
+            Spacing::Normal,
+            2,
+            None,
+            ImageMode::Off,
+            None,
+        );
+        crate::highlight::BYPASS_CACHE.set(false);
+        r.lines
+            .iter()
+            .chain(r.footnotes.iter().flat_map(|f| &f.lines))
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| (s.text.clone(), s.style.fg.clone()))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_warm_layout_is_the_same_as_a_cold_one() {
+        for theme in ["dark", "terminal"] {
+            let src = doc(&format!("warm-{theme}"), 3);
+            let reference = layout(&src, theme, true);
+            assert_eq!(layout(&src, theme, false), reference, "{theme}: cold");
+            assert_eq!(layout(&src, theme, false), reference, "{theme}: warm");
+        }
+    }
+
+    /// Enough code for the parallel pre-pass to run.
+    #[test]
+    fn the_parallel_pre_pass_draws_what_a_serial_layout_draws() {
+        for theme in ["dark", "terminal"] {
+            let src = doc(&format!("parallel-{theme}"), 120);
+            assert!(src.len() > 2 * crate::highlight::PARALLEL_MIN_BYTES);
+            let reference = layout(&src, theme, true);
+            assert_eq!(layout(&src, theme, false), reference, "{theme}: first");
+            assert_eq!(layout(&src, theme, false), reference, "{theme}: again");
+        }
+    }
+
+    #[test]
+    fn a_theme_change_does_not_keep_the_old_colours() {
+        let src = doc("theme-change", 2);
+        let dark = layout(&src, "dark", false);
+        let light = layout(&src, "light", false);
+        let ansi = layout(&src, "terminal", false);
+        assert_eq!(light, layout(&src, "light", true));
+        assert_eq!(ansi, layout(&src, "terminal", true));
+        assert_ne!(dark, light);
+        // The terminal theme's code is in palette colours, the others' in RGB.
+        let keyword_fgs = |drawn: &Drawn| -> Vec<String> {
+            drawn
+                .iter()
+                .flatten()
+                .filter(|(t, _)| t == "fn")
+                .filter_map(|(_, fg)| fg.clone())
+                .collect()
+        };
+        assert!(!keyword_fgs(&ansi).is_empty());
+        assert!(
+            keyword_fgs(&ansi).iter().all(|c| c.starts_with("ansi:")),
+            "{:?}",
+            keyword_fgs(&ansi)
+        );
+        assert!(
+            keyword_fgs(&dark).iter().all(|c| c.starts_with('#')),
+            "{:?}",
+            keyword_fgs(&dark)
+        );
+        // Back to the first theme: its own colours again.
+        assert_eq!(layout(&src, "dark", false), dark);
     }
 }
