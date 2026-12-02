@@ -1,4 +1,5 @@
 pub mod display_math;
+pub mod footnotes;
 pub mod frontmatter;
 pub mod line_range;
 

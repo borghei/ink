@@ -2922,8 +2922,10 @@ fn build_tab(
     let stripped =
         crate::parser::display_math::fence(&frontmatter::prepare(&source, args.frontmatter));
 
-    // Pre-process wikilinks before parsing
-    let content = crate::wikilink::process_wikilinks(&stripped);
+    // Pre-process wikilinks before parsing; the first definition of a
+    // footnote wins, as on GitHub (the line count is kept).
+    let content =
+        crate::wikilink::process_wikilinks(&crate::parser::footnotes::keep_first(&stripped));
     // Source line = content line + offset. Only the head of the document
     // changes: stripping removes whole lines, and the metadata box usually
     // keeps the line count. If the parsed text has MORE lines than the source

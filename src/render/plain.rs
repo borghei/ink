@@ -23,6 +23,8 @@ pub fn render_plain_with_color(source: &str, args: &Args, color: bool) -> Result
     // the layout draws as a metadata box.
     let content = parser::display_math::fence(&frontmatter::prepare(source, args.frontmatter));
 
+    // The first definition of a footnote wins, as on GitHub.
+    let content = parser::footnotes::keep_first(&content);
     // Pre-process wikilinks
     let content = crate::wikilink::process_wikilinks(&content);
 

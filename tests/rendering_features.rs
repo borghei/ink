@@ -662,3 +662,12 @@ fn bold_letters_keep_their_scripts() {
     assert!(out.contains('₁') && out.contains('ₓ'), "{out}");
     assert!(!out.contains('_'), "fell back to `_x`: {out}");
 }
+
+#[test]
+fn the_first_definition_of_a_footnote_wins() {
+    // GitHub keeps the first; comrak alone kept the last.
+    let out = render("x[^d]\n\n[^d]: first d\n\n[^d]: second d\n");
+    assert!(out.contains("first d"), "{out}");
+    assert!(!out.contains("second d"), "{out}");
+    assert!(!out.contains("unused-duplicate"), "{out}");
+}
