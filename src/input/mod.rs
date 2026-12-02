@@ -384,6 +384,13 @@ pub fn next_event(timeout: std::time::Duration) -> std::io::Result<Option<Event>
     }
 }
 
+/// Is input already waiting (held back by [`discard_late_reply`] or queued
+/// by the terminal)? Does not wait.
+pub fn pending() -> bool {
+    PENDING.lock().is_ok_and(|p| !p.is_empty())
+        || event::poll(std::time::Duration::ZERO).unwrap_or(false)
+}
+
 pub fn poll_action(timeout: std::time::Duration, mode: InputMode) -> Option<Action> {
     let queued = PENDING.lock().ok().and_then(|mut p| p.pop_front());
     if let Some(event) = queued {

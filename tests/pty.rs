@@ -968,7 +968,12 @@ fn escape_closes_the_search_input_without_quitting() {
     let steps = keys(&[b"/zzz-no-such-text", b"\x1b", b"G"]);
     let (out, m) = run_steps(&[], &[doc.path()], &[], steps);
     let typed = String::from_utf8_lossy(&out[m[0]..m[1]]);
-    assert!(typed.contains("no matches"), "{typed}");
+    // "(no matches)": only changed cells are written, so the space between
+    // the words, blank before, may be skipped with a cursor move.
+    assert!(
+        typed.contains("(no") && typed.contains("matches)"),
+        "{typed}"
+    );
     assert!(contains(&out[m[2]..], b"the-very-last-line"));
 }
 

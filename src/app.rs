@@ -1987,6 +1987,8 @@ fn run_inner(
 ) -> Result<AppExit> {
     let size = terminal.size()?;
     let mut reader = Reader::new(source, args, graphics, size.width);
+    // Actions handled since the last frame was drawn (or found clean).
+    let mut undrawn = 0usize;
     loop {
         if termination_requested() {
             return Ok(AppExit::Quit);
@@ -1994,18 +1996,35 @@ fn run_inner(
         let viewport_height = terminal.size()?.height.saturating_sub(3); // top + separator + bottom
         let view = reader.update(terminal, viewport_height)?;
 
-        if reader.dirty {
-            reader.draw(terminal, view)?;
+        // Input that is already waiting is handled before the next frame:
+        // a held key or a burst of wheel events costs one draw, not one
+        // each. Each action still sees the view measured after the one
+        // before it. Capped, so a flood of input cannot hold the screen.
+        let catching_up = undrawn > 0 && undrawn < INPUT_BATCH && input::pending();
+        if !catching_up {
+            if reader.dirty {
+                reader.draw(terminal, view)?;
+            }
+            undrawn = 0;
         }
 
         // Handle input
-        if let Some(action) = input::poll_action(Duration::from_millis(50), reader.input_mode()) {
+        let timeout = if catching_up {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(50)
+        };
+        if let Some(action) = input::poll_action(timeout, reader.input_mode()) {
             if let Some(exit) = reader.handle_action(action, terminal, view)? {
                 return Ok(exit);
             }
+            undrawn += 1;
         }
     }
 }
+
+/// Most actions handled from already-queued input before a frame is drawn.
+const INPUT_BATCH: usize = 64;
 
 /// Put `text` on the clipboard and return the message for the status bar.
 ///
