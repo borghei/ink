@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 — 2026-12-03
 
 ### Added
 - **GitHub and VS Code themes.** `github-light` and `github-dark` draw markdown the way github.com does: Primer colours, headings in the text colour rather than one colour per level, GitHub's alert colours for `> [!NOTE]` and friends, and code highlighted with GitHub's own token colours. `github` follows the terminal background like `auto` does, picking `github-dark` or `github-light`; the picker shows and saves it as `github`, and `ink doctor` reports which one it chose. `vscode-dark` and `vscode-light` are VS Code's default Dark Modern and Light Modern, with headings and code in the Dark+ and Light+ token colours. The new code colours are also available to custom themes as `code_theme = "github-dark"` and the like. A custom theme file named after one of the new themes (`github.toml`, `vscode-dark.toml`, …) is now hidden by the built-in; rename it to keep using it.

@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/borghei/ink/main/install.sh | sh   
 irm https://raw.githubusercontent.com/borghei/ink/main/install.ps1 | iex         # Windows PowerShell (x64 / ARM64)
 cargo install ink-md                                                             # from source (Rust 1.90+)
 nix run github:borghei/ink -- README.md                                          # Nix flake (also a package and an overlay)
-INK_VERSION=v0.15.0 sh install.sh                                                # pin a version
+INK_VERSION=v0.16.0 sh install.sh                                                # pin a version
 
 Prebuilt: Linux amd64/arm64 (glibc 2.35+), static musl Linux amd64/arm64/armv7 (any distro), macOS amd64/arm64, Windows amd64/arm64; .deb/.rpm and tar.gz/zip archives include the man page and completions. Verify with SHA256SUMS or `gh attestation verify <file> --repo borghei/ink`.
 
