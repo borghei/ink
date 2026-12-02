@@ -1639,11 +1639,14 @@ impl<'g> Reader<'g> {
 
     /// Catch up on what changed outside the input queue since the last
     /// turn (the watched file, a settled resize, the sidebar going away,
-    /// an expired flash), and measure this turn's view.
-    fn update(&mut self, terminal: &mut Tui, viewport_height: u16) -> Result<View> {
-        self.reload_watched_file(terminal, viewport_height)?;
-        self.settle_resize(terminal, viewport_height)?;
-        self.drop_hidden_toc_focus(terminal.size()?.width);
+    /// an expired flash), and measure this turn's view. `size` is the
+    /// terminal's, read once for the turn.
+    fn update(&mut self, size: Size) -> View {
+        // Top bar, separator and bottom bar.
+        let viewport_height = size.height.saturating_sub(3);
+        self.reload_watched_file(size.width, viewport_height);
+        self.settle_resize(size.width, viewport_height);
+        self.drop_hidden_toc_focus(size.width);
         self.expire_flash();
 
         // The heading list sits under the sidebar's title row.
@@ -1655,18 +1658,18 @@ impl<'g> Reader<'g> {
         let tab = &self.tabs[self.active_tab];
         let total_lines = tab.styled_lines.len();
         let max_scroll = total_lines.saturating_sub(viewport_height as usize);
-        Ok(View {
+        View {
             viewport_height,
             toc_rows,
             total_lines,
             max_scroll,
-        })
+        }
     }
 
     /// --watch: if the current doc is the watched file and it changed, rebuild it.
-    fn reload_watched_file(&mut self, terminal: &mut Tui, viewport_height: u16) -> Result<()> {
+    fn reload_watched_file(&mut self, width: u16, viewport_height: u16) {
         let (Some(w), Some(input)) = (self.watcher.as_ref(), self.args.inputs.first()) else {
-            return Ok(());
+            return;
         };
         let path = std::path::Path::new(input);
         if self.tabs[self.active_tab].filename == *input && w.check(path) {
@@ -1678,7 +1681,7 @@ impl<'g> Reader<'g> {
                         crate::parser::frontmatter::strip_frontmatter(&new_source).1
                     };
                     let toc_visible = self.tabs[self.active_tab].toc.visible;
-                    let term_w = effective_width(terminal.size()?.width, toc_visible);
+                    let term_w = effective_width(width, toc_visible);
                     let slides = crate::slides::split_slides(&deck);
                     if !slides.is_empty() {
                         self.tabs = slides
@@ -1707,7 +1710,7 @@ impl<'g> Reader<'g> {
                         new_source.into(),
                         Anchor::KeepOffset,
                         &self.args,
-                        terminal.size()?.width,
+                        width,
                         viewport_height as usize,
                         self.theme_gen,
                         self.graphics,
@@ -1728,18 +1731,17 @@ impl<'g> Reader<'g> {
                 }
             }
         }
-        Ok(())
     }
 
     /// Debounced resize: rebuild once the flurry of events has settled.
-    fn settle_resize(&mut self, terminal: &mut Tui, viewport_height: u16) -> Result<()> {
+    fn settle_resize(&mut self, width: u16, viewport_height: u16) {
         if let Some(t0) = self.resize_pending {
             if t0.elapsed() >= Duration::from_millis(80) {
                 self.resize_pending = None;
                 rebuild_tab(
                     &mut self.tabs[self.active_tab],
                     &self.args,
-                    terminal.size()?.width,
+                    width,
                     viewport_height as usize,
                     self.theme_gen,
                     self.graphics,
@@ -1748,7 +1750,6 @@ impl<'g> Reader<'g> {
                 self.dirty = true;
             }
         }
-        Ok(())
     }
 
     /// The sidebar is not drawn (the window shrank, or it was hidden):
@@ -2054,8 +2055,7 @@ fn run_inner(
         if termination_requested() {
             return Ok(AppExit::Quit);
         }
-        let viewport_height = terminal.size()?.height.saturating_sub(3); // top + separator + bottom
-        let view = reader.update(terminal, viewport_height)?;
+        let view = reader.update(terminal.size()?);
 
         // Input that is already waiting is handled before the next frame:
         // a held key or a burst of wheel events costs one draw, not one
