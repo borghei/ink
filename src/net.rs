@@ -57,17 +57,17 @@ fn content_client() -> &'static Client {
             .connect_timeout(Duration::from_secs(5))
             .redirect(policy)
             .user_agent(USER_AGENT);
-        // Through a proxy, the proxy resolves the image's host, so a check
-        // here would guard nothing; and the resolver would be asked for the
-        // proxy's own name, refusing `localhost:3128` or a company proxy on
-        // a private address. The host check before each fetch and on every
-        // redirect still applies.
-        let builder = if proxy_configured(|k| std::env::var_os(k)) {
-            builder
-        } else {
-            builder.dns_resolver(Arc::new(PublicOnly))
+        // The resolver is also asked for the proxy's own name, which may
+        // well be private (`localhost:3128`, a company proxy on 10.x): the
+        // configured proxies are let through by name. Every other name,
+        // including a host NO_PROXY sends direct, must resolve public.
+        let resolver = PublicOnly {
+            proxies: proxy_hosts(|k| std::env::var_os(k)),
         };
-        builder.build().expect("http client")
+        builder
+            .dns_resolver(Arc::new(resolver))
+            .build()
+            .expect("http client")
     })
 }
 
@@ -79,31 +79,58 @@ fn content_client() -> &'static Client {
 ///
 /// The lookup blocks the client's runtime thread, as the up-front check
 /// already blocks the caller; remote images are fetched one at a time.
-struct PublicOnly;
+struct PublicOnly {
+    /// Host names of the proxies the environment configures (lowercase),
+    /// which may resolve anywhere.
+    proxies: Vec<String>,
+}
 
 impl reqwest::dns::Resolve for PublicOnly {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();
+        let is_proxy = self.proxies.contains(&host.to_ascii_lowercase());
         Box::pin(async move {
             let addrs: Vec<SocketAddr> = (host.as_str(), 0u16).to_socket_addrs()?.collect();
-            let addrs = public_only(addrs)?;
+            let addrs = if is_proxy { addrs } else { public_only(addrs)? };
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
 }
 
-/// Whether the environment names a proxy, as reqwest reads it.
-fn proxy_configured(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
-    [
+/// The host names of the proxies the environment names, as reqwest reads
+/// them (a value without a scheme is taken as `http://`).
+fn proxy_hosts(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<String> {
+    let mut hosts = Vec::new();
+    for key in [
         "HTTP_PROXY",
         "http_proxy",
         "HTTPS_PROXY",
         "https_proxy",
         "ALL_PROXY",
         "all_proxy",
-    ]
-    .iter()
-    .any(|k| var(k).is_some_and(|v| !v.is_empty()))
+    ] {
+        let Some(value) = var(key).and_then(|v| v.into_string().ok()) else {
+            continue;
+        };
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let url = if value.contains("://") {
+            value.to_string()
+        } else {
+            format!("http://{value}")
+        };
+        if let Some(host) = reqwest::Url::parse(&url).ok().and_then(|u| {
+            u.host_str()
+                .map(|h| h.trim_matches(['[', ']']).to_ascii_lowercase())
+        }) {
+            if !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+    }
+    hosts
 }
 
 /// `addrs` if every one is public; an error if any is not, or if there are
@@ -310,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn a_proxy_in_the_environment_is_noticed() {
+    fn the_proxies_in_the_environment_are_found_by_name() {
         let env = |set: &'static [(&'static str, &'static str)]| {
             move |k: &str| {
                 set.iter()
@@ -318,26 +345,46 @@ mod tests {
                     .map(|(_, v)| std::ffi::OsString::from(v))
             }
         };
-        assert!(!proxy_configured(env(&[])));
-        assert!(!proxy_configured(env(&[("HTTPS_PROXY", "")])));
-        assert!(proxy_configured(env(&[(
-            "https_proxy",
-            "http://localhost:3128"
-        )])));
-        assert!(proxy_configured(env(&[(
-            "ALL_PROXY",
-            "socks5://proxy.corp:1080"
-        )])));
-        assert!(!proxy_configured(env(&[("NO_PROXY", "*")])));
+        assert!(proxy_hosts(env(&[])).is_empty());
+        assert!(proxy_hosts(env(&[("HTTPS_PROXY", "")])).is_empty());
+        assert!(proxy_hosts(env(&[("NO_PROXY", "*")])).is_empty());
+        assert_eq!(
+            proxy_hosts(env(&[
+                ("https_proxy", "http://user:pw@LocalHost:3128"),
+                ("HTTP_PROXY", "localhost:3128"),
+                ("ALL_PROXY", "socks5://proxy.corp:1080"),
+            ])),
+            ["localhost", "proxy.corp"]
+        );
+    }
+
+    #[test]
+    fn only_a_configured_proxy_may_resolve_private() {
+        use reqwest::dns::Resolve;
+        let resolver = PublicOnly {
+            proxies: vec!["localhost".into()],
+        };
+        // The lookup is synchronous: the future is ready on its first poll.
+        let ok = |r: &PublicOnly| {
+            let name = "localhost".parse::<reqwest::dns::Name>().unwrap();
+            let mut fut = r.resolve(name);
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            match fut.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(res) => res.is_ok(),
+                std::task::Poll::Pending => panic!("lookup did not finish"),
+            }
+        };
+        assert!(ok(&resolver));
+        assert!(!ok(&PublicOnly { proxies: vec![] }));
     }
 
     #[test]
     fn the_client_itself_will_not_connect_to_a_private_answer() {
         // Past the up-front check (as after a rebinding answer), the client's
         // own resolver must still refuse: the error is the resolver's, not a
-        // refused connection to port 9. (Through a proxy there is no
-        // resolver to test: see `content_client`.)
-        if proxy_configured(|k| std::env::var_os(k)) {
+        // refused connection to port 9. (With a proxy configured the
+        // request would go to it instead.)
+        if !proxy_hosts(|k| std::env::var_os(k)).is_empty() {
             return;
         }
         let err = content_client()
