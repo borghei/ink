@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## Unreleased
+
+### Added
+- **ink says what's new after an update.** The first time the reader opens after ink was updated, the status bar names the release's main changes, taken from this changelog, and links to its release notes on GitHub. A click on it opens them; any key, or ten seconds, puts the usual status bar back, and every key still does its usual job. It never blocks the reader, never touches the network, and stays quiet in `--plain` output, pipes, slides and subcommands. ink remembers the last version it ran as in a `last-version` file next to the config. `[behavior] update_notice = false` turns it off.
+
 ### Changed
 - **Display math is laid out in two dimensions.** In `$$…$$` and ```` ```math ```` blocks, `\frac` stacks its numerator over a `─` bar over its denominator, `\sqrt` of more than one token is drawn as a radical (`╲╱`) with a bar over the radicand, `\sum`, `\prod`, `\lim`, `\max` and the other big operators take their limits above and below, `\binom` stacks in tall parentheses, and `\underbrace` / `\overbrace` draw a brace with their label. Cells of `aligned`, `cases` and matrices line up on their fraction bars. Inline math, scripts and `\tfrac` stay on one line; `\binom` inline reads `C(n,k)`.
 - **`\mathbf`, `\boldsymbol` and `\bm` use mathematical bold letters** (`\mathbf{F}` → 𝐅) instead of dropping the bold.

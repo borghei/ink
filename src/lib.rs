@@ -23,6 +23,7 @@ pub mod stats;
 pub mod theme;
 pub mod toc;
 pub mod watch;
+pub mod whats_new;
 pub mod wikilink;
 
 pub use cli::{Args, Cli, Commands, ConfigAction, Spacing, Width};

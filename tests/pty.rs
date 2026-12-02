@@ -39,10 +39,9 @@ fn run_in_pty_ctl(
     mut respond: impl FnMut(&[u8], Duration) -> Option<Reply>,
 ) -> Session {
     let (mut master, slave) = open_pty(width);
-    let config_home = tempfile::tempdir().unwrap();
-    // An `ink/` directory makes ink use this (empty) config instead of the
+    // An `ink/` directory makes ink use this config instead of the
     // developer's real one.
-    std::fs::create_dir(config_home.path().join("ink")).unwrap();
+    let config_home = config_home(QUIET);
 
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ink"));
     cmd.args(args)
@@ -115,6 +114,19 @@ fn run_in_pty_ctl(
     let _ = child.kill();
     let _ = child.wait();
     Session { output }
+}
+
+/// The config every test starts from: no "what's new" notice, which a fresh
+/// config directory would otherwise show in the status bar of the first run.
+const QUIET: &str = "[behavior]\nupdate_notice = false\n";
+
+/// A config directory for `XDG_CONFIG_HOME`: `<dir>/ink/config.toml` holds
+/// `config`.
+fn config_home(config: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("ink")).unwrap();
+    std::fs::write(dir.path().join("ink/config.toml"), config).unwrap();
+    dir
 }
 
 fn open_pty(width: u16) -> (std::fs::File, OwnedFd) {
@@ -676,14 +688,7 @@ fn mouse(btn: u8, col: u16, row: u16, press: bool) -> Vec<u8> {
 /// A config directory whose clipboard route is OSC 52 only, so a test that
 /// copies never touches the machine's real clipboard.
 fn osc52_only_config() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("ink")).unwrap();
-    std::fs::write(
-        dir.path().join("ink/config.toml"),
-        "[behavior]\nclipboard = \"osc52\"\n",
-    )
-    .unwrap();
-    dir
+    config_home(&format!("{QUIET}clipboard = \"osc52\"\n"))
 }
 
 /// Runs the reader on the long anchor-link document with mouse capture on,
@@ -1106,8 +1111,7 @@ fn a_resize_under_an_overlay_relays_out_the_document() {
 #[test]
 fn the_theme_picker_previews_and_saves_the_choice() {
     let doc = long_doc_with_anchor_link();
-    let config = tempfile::tempdir().unwrap();
-    std::fs::create_dir(config.path().join("ink")).unwrap();
+    let config = config_home(QUIET);
     let steps = keys(&[b"T", b"j", b"\r"]);
     let (out, m) = run_steps(
         &[],
@@ -1355,4 +1359,53 @@ fn shift_b_returns_to_the_file_browser() {
         contains(&s.output[m[2]..], b"browser-doc-body"),
         "not reopened"
     );
+}
+
+/// Runs the reader on a short document with `XDG_CONFIG_HOME` at `home`,
+/// presses `j` after about three seconds, and returns the output with the
+/// offset at which it went out.
+fn run_with_config_home(home: &std::path::Path) -> (Vec<u8>, usize) {
+    let doc = md_file("# Notes\n\nshort body\n");
+    // Six empty steps: about three seconds before the key.
+    let steps = keys(&[b"", b"", b"", b"", b"", b"", b"j"]);
+    let (out, m) = run_steps(
+        &[],
+        &[doc.path()],
+        &[("XDG_CONFIG_HOME", home.to_str().unwrap())],
+        steps,
+    );
+    (out, m[6])
+}
+
+#[test]
+fn an_update_is_announced_once_and_the_first_key_takes_it_down() {
+    let version = env!("CARGO_PKG_VERSION");
+    let url = format!("releases/tag/v{version}");
+    // A first run after an update: no record of the last version yet.
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join("ink")).unwrap();
+    let (out, key) = run_with_config_home(home.path());
+    assert!(
+        contains(&out[..key], url.as_bytes()),
+        "no notice: {}",
+        String::from_utf8_lossy(&out)
+    );
+    assert!(
+        find_from(&out, b"words", key).is_some(),
+        "the usual status bar did not come back"
+    );
+    let recorded = std::fs::read_to_string(home.path().join("ink/last-version")).unwrap();
+    assert_eq!(recorded.trim(), version);
+
+    // The next run has seen this version: nothing to say.
+    let (out, _) = run_with_config_home(home.path());
+    assert!(!contains(&out, url.as_bytes()), "notice shown twice");
+}
+
+#[test]
+fn update_notice_false_in_the_config_turns_the_notice_off() {
+    let home = config_home(QUIET);
+    let (out, _) = run_with_config_home(home.path());
+    assert!(!contains(&out, b"releases/tag/v"), "notice shown");
+    assert!(!home.path().join("ink/last-version").exists());
 }

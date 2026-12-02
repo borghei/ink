@@ -781,6 +781,37 @@ pub fn render_flash_bar(frame: &mut Frame, area: Rect, message: &str, t: &theme:
     );
 }
 
+/// Render the "what's new" notice in the status bar: the text, then the
+/// release page's URL underlined in the link colour.
+pub fn render_notice_bar(
+    frame: &mut Frame,
+    area: Rect,
+    notice: &crate::whats_new::Notice,
+    t: &theme::Theme,
+) {
+    let bg = theme::hex_to_color(&t.colors.status_bar_bg);
+    let accent = theme::hex_to_color(&t.colors.heading2);
+    let link = theme::hex_to_color(&t.colors.link_url);
+    let (text, url) = notice.fit(
+        area.width.saturating_sub(2) as usize,
+        crate::glyphs::current().ascii,
+    );
+    let line = Line::from(vec![
+        Span::styled(format!(" {text}"), Style::default().fg(accent).bg(bg)),
+        Span::styled(
+            url.to_string(),
+            Style::default()
+                .fg(link)
+                .bg(bg)
+                .add_modifier(Modifier::UNDERLINED),
+        ),
+    ]);
+    frame.render_widget(
+        Paragraph::new(vec![line]).style(Style::default().bg(bg)),
+        area,
+    );
+}
+
 /// Render the link-hint overlay: a centered popup listing labeled links.
 pub fn render_link_hints(
     frame: &mut Frame,

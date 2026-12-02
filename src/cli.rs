@@ -467,6 +467,7 @@ pub fn run() -> Result<()> {
             .and_then(|b| b.browser_loop)
             .unwrap_or(false);
 
+        let mut notice_due = true;
         loop {
             let Some(selected) = browser::browse(&dir, &args.theme, args.mouse_capture)? else {
                 break;
@@ -479,7 +480,10 @@ pub fn run() -> Result<()> {
                 write_stdout(&rendered);
                 break;
             }
-            match app::run(source, file_args)? {
+            let notice = std::mem::take(&mut notice_due)
+                .then(|| update_notice(&file_args, &user_config))
+                .flatten();
+            match app::run_with_notice(source, file_args, notice)? {
                 app::AppExit::Quit => {
                     if browser_loop {
                         continue;
@@ -508,9 +512,22 @@ pub fn run() -> Result<()> {
 
     let source = read_input(&args)?;
 
-    app::run(source, args)?;
+    let notice = update_notice(&args, &user_config);
+    app::run_with_notice(source, args, notice)?;
 
     Ok(())
+}
+
+/// The "what's new" line for a reader about to start, if one is due: not in
+/// a slide show (it would sit under a talk), and not with
+/// `[behavior] update_notice = false`. Records the running version.
+fn update_notice(args: &Args, config: &Option<config::Config>) -> Option<crate::whats_new::Notice> {
+    let enabled = config
+        .as_ref()
+        .and_then(|c| c.behavior.as_ref())
+        .and_then(|b| b.update_notice)
+        .unwrap_or(true);
+    crate::whats_new::take(enabled && !args.slides)
 }
 
 /// Print rendered plain output, paging it through `$PAGER` (or `less -R`) when
@@ -754,6 +771,10 @@ pub(crate) const STARTER_CONFIG: &str = r#"# ink configuration
 # legacy console fonts, screen readers). Unset: automatic on TERM=linux and
 # non-UTF-8 locales. Same as --ascii.
 # ascii = false
+
+# After an update, the reader's status bar says what's new for a few
+# seconds, with a link to the release notes. false: never. Default: true.
+# update_notice = true
 
 [keybindings]
 # Built-in preset: "default" (vim-flavored), "vim", or "emacs"
