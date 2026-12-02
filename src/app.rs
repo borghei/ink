@@ -684,17 +684,12 @@ impl<'g> Reader<'g> {
         self.dirty = true;
 
         // The first key, click or wheel turn takes the update notice down,
-        // and still does what it does; a click on the notice opens it. As
-        // with search matches, the first Esc/q only dismisses: pressing Esc
-        // at a notice must not close the document.
+        // and still does what it does: `q` quits at once, as always. A click
+        // on the notice opens the release page.
         if self.notice.is_some() {
             match action {
                 Action::None | Action::Resize(..) => {}
                 Action::MouseDrag(..) | Action::MouseUp(..) => {}
-                Action::ExitApp => {
-                    self.notice = None;
-                    return Ok(None);
-                }
                 Action::MouseDown(col, row) if self.bar_rect.contains(Position::new(col, row)) => {
                     if let Some((notice, _)) = self.notice.take() {
                         if let Some(url) = web_target(&notice.url) {

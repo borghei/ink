@@ -1343,12 +1343,12 @@ fn shift_b_returns_to_the_file_browser() {
 }
 
 /// Runs the reader on a short document with `XDG_CONFIG_HOME` at `home`,
-/// presses Esc after about three seconds, and returns the output with the
-/// offset at which `j` went out.
+/// presses `j` after about three seconds, and returns the output with the
+/// offset at which it went out.
 fn run_with_config_home(home: &std::path::Path) -> (Vec<u8>, usize) {
     let doc = md_file("# Notes\n\nshort body\n");
     // Six empty steps: about three seconds before the key.
-    let steps = keys(&[b"", b"", b"", b"", b"", b"", b"\x1b"]);
+    let steps = keys(&[b"", b"", b"", b"", b"", b"", b"j"]);
     let (out, m) = run_steps(
         &[],
         &[doc.path()],
@@ -1359,7 +1359,7 @@ fn run_with_config_home(home: &std::path::Path) -> (Vec<u8>, usize) {
 }
 
 #[test]
-fn an_update_is_announced_once_and_the_first_esc_only_dismisses_it() {
+fn an_update_is_announced_once_and_the_first_key_takes_it_down() {
     let version = env!("CARGO_PKG_VERSION");
     let url = format!("releases/tag/v{version}");
     // A first run after an update: no record of the last version yet.
@@ -1373,7 +1373,7 @@ fn an_update_is_announced_once_and_the_first_esc_only_dismisses_it() {
     );
     assert!(
         find_from(&out, b"words", key).is_some(),
-        "Esc quit instead of dismissing the notice"
+        "the usual status bar did not come back"
     );
     let recorded = std::fs::read_to_string(home.path().join("ink/last-version")).unwrap();
     assert_eq!(recorded.trim(), version);
