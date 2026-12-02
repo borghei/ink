@@ -2049,8 +2049,14 @@ fn run_inner(
 ) -> Result<AppExit> {
     let size = terminal.size()?;
     let mut reader = Reader::new(source, args, graphics, size.width);
-    // Actions handled since the last frame was drawn (or found clean).
+    // Actions handled since the last frame was drawn (or found clean), and
+    // when that was.
     let mut undrawn = 0usize;
+    let mut drawn_at = Instant::now();
+    // One of those actions may have moved what is on screen (the sidebar,
+    // another document, a resize). Mouse positions are read against where
+    // things were last drawn, so a mouse action waits for a frame.
+    let mut moved_layout = false;
     loop {
         if termination_requested() {
             return Ok(AppExit::Quit);
@@ -2060,13 +2066,20 @@ fn run_inner(
         // Input that is already waiting is handled before the next frame:
         // a held key or a burst of wheel events costs one draw, not one
         // each. Each action still sees the view measured after the one
-        // before it. Capped, so a flood of input cannot hold the screen.
-        let catching_up = undrawn > 0 && undrawn < INPUT_BATCH && input::pending();
+        // before it. Capped by count and by time, so neither a flood of
+        // input nor a run of slow actions (a held theme-picker key rebuilds
+        // the document each step) holds the screen still.
+        let catching_up = undrawn > 0
+            && undrawn < INPUT_BATCH
+            && drawn_at.elapsed() < INPUT_BATCH_TIME
+            && input::pending();
         if !catching_up {
             if reader.dirty {
                 reader.draw(terminal, view)?;
             }
             undrawn = 0;
+            drawn_at = Instant::now();
+            moved_layout = false;
         }
 
         // Handle input
@@ -2076,6 +2089,15 @@ fn run_inner(
             Duration::from_millis(50)
         };
         if let Some(action) = input::poll_action(timeout, reader.input_mode()) {
+            if moved_layout && is_pointer(&action) {
+                if reader.dirty {
+                    reader.draw(terminal, view)?;
+                }
+                undrawn = 0;
+                drawn_at = Instant::now();
+                moved_layout = false;
+            }
+            moved_layout |= !keeps_layout(&action);
             if let Some(exit) = reader.handle_action(action, terminal, view)? {
                 return Ok(exit);
             }
@@ -2086,6 +2108,36 @@ fn run_inner(
 
 /// Most actions handled from already-queued input before a frame is drawn.
 const INPUT_BATCH: usize = 64;
+
+/// Longest a batch of queued input goes on before a frame is drawn: about
+/// two frames at 60 Hz.
+const INPUT_BATCH_TIME: Duration = Duration::from_millis(33);
+
+/// An action whose meaning depends on where on the screen it happened.
+fn is_pointer(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::MouseDown(..)
+            | Action::MouseDrag(..)
+            | Action::MouseUp(..)
+            | Action::WheelUp(..)
+            | Action::WheelDown(..)
+    )
+}
+
+/// An action that leaves the sidebar and the document where they are on
+/// screen, so a mouse action after it may be read against the last frame.
+fn keeps_layout(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::None
+            | Action::ScrollUp(_)
+            | Action::ScrollDown(_)
+            | Action::WheelUp(..)
+            | Action::WheelDown(..)
+            | Action::MouseDrag(..)
+    )
+}
 
 /// Put `text` on the clipboard and return the message for the status bar.
 ///

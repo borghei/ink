@@ -765,6 +765,30 @@ fn a_mouse_move_does_not_close_the_link_hints() {
     );
 }
 
+/// A click that arrives together with the key that hides the sidebar lands
+/// where the document is drawn after the sidebar has gone: queued input is
+/// handled before drawing, but not a mouse action after the layout moved.
+#[test]
+fn a_click_queued_behind_closing_the_sidebar_hits_the_moved_document() {
+    let doc = long_doc_with_anchor_link();
+    let config = osc52_only_config();
+    // "go to target" is on row 2, columns 15-26, once the sidebar is gone.
+    let mut keys = b"t".to_vec();
+    keys.extend(mouse(0, 18, 2, true));
+    keys.extend(mouse(0, 18, 2, false));
+    let (out, m) = run_steps(
+        &["--toc"],
+        &[doc.path()],
+        &[("XDG_CONFIG_HOME", config.path().to_str().unwrap())],
+        vec![Reply::Type(keys)],
+    );
+    assert!(!contains(&out[..m[0]], b"ARRIVED"));
+    assert!(
+        contains(&out[m[0]..], b"ARRIVED"),
+        "the click was read against the layout with the sidebar"
+    );
+}
+
 #[test]
 fn a_click_off_any_link_does_nothing() {
     let mut click = mouse(0, 6, 2, true);
