@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Library API:** `render::render_styled_document_with_search` draws straight from laid-out lines, converting only the ones on screen, and `render::styled_lines_to_ratatui_in` converts lines with a theme that is already resolved.
+
+### Changed
+- **Code-heavy documents open, resize and change theme much faster.** Every resize, sidebar toggle, theme-picker step and reload highlighted every code block again. Highlighted code is now kept between layouts, and on first load the blocks are highlighted on all cores. On a 700 KB document of code blocks a resize takes a tenth of the time (1.1 s to 0.1 s) and the first screen comes up four times sooner. A held key or a fast wheel also draws once for all the input waiting, not once per event.
+- **Piping a document is up to 25× faster, and the reader uses about 30% less memory.** Output without colour no longer syntax-highlights code it prints uncoloured: a code-heavy document pipes in 40 ms instead of a second, a 2 MB mixed one in 0.18 s instead of 0.48 s. The reader no longer keeps a converted copy of the whole document for drawing, and builds the copy it searches only when you search, so a 9 MB document takes 950 MB instead of 1.36 GB.
+
+### Fixed
+- **Moving the mouse no longer closes the link hints.** With the hints up after `f`, nudging the mouse closed them. A move with no button held is now ignored, so it no longer redraws the screen either. Dragging to select works as before.
+
 ## 0.15.0 — 2026-11-08
 
 ### Added
