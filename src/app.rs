@@ -563,6 +563,27 @@ struct Reader<'g> {
     dirty: bool,
     // Set on every Resize event; the rebuild runs once events stop for 80ms.
     resize_pending: Option<std::time::Instant>,
+    /// The theme frames are drawn with; see [`Reader::theme`].
+    theme: DrawTheme,
+}
+
+/// A theme resolved for drawing, with the name and generation it was
+/// resolved for. Resolving builds every colour string again (and reads a
+/// custom theme's file), which a frame need not pay for.
+struct DrawTheme {
+    name: String,
+    gen: u32,
+    theme: std::rc::Rc<theme::Theme>,
+}
+
+impl DrawTheme {
+    fn resolve(name: &str, gen: u32) -> Self {
+        Self {
+            name: name.to_string(),
+            gen,
+            theme: std::rc::Rc::new(theme::resolve_theme(name)),
+        }
+    }
 }
 
 impl<'g> Reader<'g> {
@@ -637,6 +658,7 @@ impl<'g> Reader<'g> {
             }
         }
 
+        let args_theme = args.theme.clone();
         Self {
             args,
             graphics,
@@ -663,7 +685,17 @@ impl<'g> Reader<'g> {
             file_missing: false,
             dirty: true,
             resize_pending: None,
+            theme: DrawTheme::resolve(&args_theme, theme_gen),
         }
+    }
+
+    /// The theme to draw with, resolved again only when the theme's name or
+    /// generation has changed since.
+    fn theme(&mut self) -> std::rc::Rc<theme::Theme> {
+        if self.theme.name != self.args.theme || self.theme.gen != self.theme_gen {
+            self.theme = DrawTheme::resolve(&self.args.theme, self.theme_gen);
+        }
+        std::rc::Rc::clone(&self.theme.theme)
     }
 
     /// How the next key is read: by the open overlay, visual mode, the
@@ -1752,10 +1784,10 @@ impl<'g> Reader<'g> {
     /// were drawn, for the mouse.
     fn render(&mut self, frame: &mut Frame, view: View) {
         let size = frame.area();
+        let t = self.theme();
         let tab = &self.tabs[self.active_tab];
 
         // Fill entire frame with theme background color
-        let t = theme::resolve_theme(&self.args.theme);
         if let Some(ref bg_hex) = t.colors.bg {
             let bg_color = theme::hex_to_color(bg_hex);
             let bg_block = ratatui::widgets::Block::default().style(Style::default().bg(bg_color));
@@ -1908,7 +1940,7 @@ impl<'g> Reader<'g> {
             Overlay::Footnote { name, scroll } => {
                 let tab = &self.tabs[self.active_tab];
                 if let Some(note) = tab.footnotes.iter().find(|f| &f.name == name) {
-                    let lines = render::styled_lines_to_ratatui(&note.lines, &self.args.theme);
+                    let lines = render::styled_lines_to_ratatui_in(&note.lines, t);
                     render::render_footnote(
                         frame,
                         doc_area,
@@ -3403,6 +3435,24 @@ mod section_tests {
     pub(super) fn built(src: &str) -> Tab {
         let graphics = crate::graphics::Graphics::halfblocks();
         build_tab(src, "t.md", &test_args(), 80, 0, &graphics)
+    }
+
+    /// Frames reuse the resolved theme until its name or generation changes.
+    #[test]
+    fn the_drawing_theme_is_resolved_again_only_when_it_changes() {
+        let graphics = crate::graphics::Graphics::halfblocks();
+        let mut r = Reader::new("# Title\n".to_string(), test_args(), &graphics, 80);
+        let dark = r.theme();
+        assert_eq!(dark.name, "dark");
+        assert!(std::rc::Rc::ptr_eq(&dark, &r.theme()), "nothing changed");
+        r.args.theme = "light".to_string();
+        r.theme_gen += 1;
+        let light = r.theme();
+        assert_eq!(light.name, "light");
+        // Same name, new generation (the picker came back to it): resolved
+        // again, so an edited theme file is read.
+        r.theme_gen += 1;
+        assert!(!std::rc::Rc::ptr_eq(&light, &r.theme()));
     }
 
     /// The search index is built by the first search, not with the tab,
