@@ -756,6 +756,60 @@ fn a_drag_across_a_link_selects_and_copies_instead_of_following() {
     assert!(!contains(&after, b"ARRIVED"), "the drag followed the link");
 }
 
+/// Moving the pointer (no button held) while the link hints are up leaves
+/// them up: the hint letter typed next still follows its link.
+#[test]
+fn a_mouse_move_does_not_close_the_link_hints() {
+    let doc = long_doc_with_anchor_link();
+    let config = osc52_only_config();
+    let marks = Marks::default();
+    let args = reader_args(doc.path());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut moves = Vec::new();
+    for col in 40..46 {
+        moves.extend(mouse(35, col, 10, true));
+    }
+    let s = run_in_pty(
+        &args,
+        &[("XDG_CONFIG_HOME", config.path().to_str().unwrap())],
+        type_steps(
+            vec![b"f".to_vec(), moves, b"a".to_vec()],
+            Marks::clone(&marks),
+        ),
+    );
+    assert!(contains(&s.output, b"\x1b[?1049l"), "reader did not exit");
+    let at = *marks.borrow().first().expect("f not sent");
+    assert!(!contains(&s.output[..at], b"ARRIVED"));
+    assert!(
+        contains(&s.output[at..], b"ARRIVED"),
+        "the hint letter after a mouse move did not follow the link"
+    );
+}
+
+/// A click that arrives together with the key that hides the sidebar lands
+/// where the document is drawn after the sidebar has gone: queued input is
+/// handled before drawing, but not a mouse action after the layout moved.
+#[test]
+fn a_click_queued_behind_closing_the_sidebar_hits_the_moved_document() {
+    let doc = long_doc_with_anchor_link();
+    let config = osc52_only_config();
+    // "go to target" is on row 2, columns 15-26, once the sidebar is gone.
+    let mut keys = b"t".to_vec();
+    keys.extend(mouse(0, 18, 2, true));
+    keys.extend(mouse(0, 18, 2, false));
+    let (out, m) = run_steps(
+        &["--toc"],
+        &[doc.path()],
+        &[("XDG_CONFIG_HOME", config.path().to_str().unwrap())],
+        vec![Reply::Type(keys)],
+    );
+    assert!(!contains(&out[..m[0]], b"ARRIVED"));
+    assert!(
+        contains(&out[m[0]..], b"ARRIVED"),
+        "the click was read against the layout with the sidebar"
+    );
+}
+
 #[test]
 fn a_click_off_any_link_does_nothing() {
     let mut click = mouse(0, 6, 2, true);
@@ -978,7 +1032,12 @@ fn escape_closes_the_search_input_without_quitting() {
     let steps = keys(&[b"/zzz-no-such-text", b"\x1b", b"G"]);
     let (out, m) = run_steps(&[], &[doc.path()], &[], steps);
     let typed = String::from_utf8_lossy(&out[m[0]..m[1]]);
-    assert!(typed.contains("no matches"), "{typed}");
+    // "(no matches)": only changed cells are written, so the space between
+    // the words, blank before, may be skipped with a cursor move.
+    assert!(
+        typed.contains("(no") && typed.contains("matches)"),
+        "{typed}"
+    );
     assert!(contains(&out[m[2]..], b"the-very-last-line"));
 }
 

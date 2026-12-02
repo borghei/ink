@@ -38,12 +38,16 @@ const ASCII_BORDER: ratatui::symbols::border::Set<'static> = ratatui::symbols::b
 
 /// Convert our StyledLine list into ratatui Lines for display.
 pub fn styled_lines_to_ratatui(lines: &[StyledLine], theme_name: &str) -> Vec<Line<'static>> {
-    let t = theme::resolve_theme(theme_name);
+    styled_lines_to_ratatui_in(lines, &theme::resolve_theme(theme_name))
+}
+
+/// [`styled_lines_to_ratatui`] with the theme already resolved.
+pub fn styled_lines_to_ratatui_in(lines: &[StyledLine], t: &theme::Theme) -> Vec<Line<'static>> {
     lines
         .iter()
         .map(|line| {
             let spans: Vec<Span<'static>> =
-                line.spans.iter().map(|s| span_to_ratatui(s, &t)).collect();
+                line.spans.iter().map(|s| span_to_ratatui(s, t)).collect();
             Line::from(spans)
         })
         .collect()
@@ -266,32 +270,67 @@ pub fn render_document_with_search(
 ) {
     let offset = scroll_offset.min(lines.len());
     let end = (offset + area.height as usize).min(lines.len());
-    let visible = &lines[offset..end];
+    let visible = lines[offset..end].to_vec();
+    render_visible(frame, area, visible, offset, search, selection, plain, t);
+}
 
+/// [`render_document_with_search`] for the laid-out document itself: only
+/// the lines on screen are converted for drawing, so a reader keeps one copy
+/// of the document rather than two.
+#[allow(clippy::too_many_arguments)]
+pub fn render_styled_document_with_search(
+    frame: &mut Frame,
+    area: Rect,
+    lines: &[StyledLine],
+    scroll_offset: usize,
+    search: &SearchState,
+    selection: Option<&Selection>,
+    plain: &[String],
+    t: &theme::Theme,
+) {
+    let offset = scroll_offset.min(lines.len());
+    let end = (offset + area.height as usize).min(lines.len());
+    let visible = styled_lines_to_ratatui_in(&lines[offset..end], t);
+    render_visible(frame, area, visible, offset, search, selection, plain, t);
+}
+
+/// Draw the viewport's lines (`visible`, the first of them document line
+/// `offset`) with search matches and the selection painted over them.
+#[allow(clippy::too_many_arguments)]
+fn render_visible(
+    frame: &mut Frame,
+    area: Rect,
+    visible: Vec<Line<'static>>,
+    offset: usize,
+    search: &SearchState,
+    selection: Option<&Selection>,
+    plain: &[String],
+    t: &theme::Theme,
+) {
     let searching = !search.query.is_empty() && !search.matches.is_empty();
     let rendered: Vec<Line<'static>> = if searching {
         let match_color = theme::hex_to_color(&t.colors.search_match);
         let current_color = theme::hex_to_color(&t.colors.search_current);
         visible
-            .iter()
+            .into_iter()
             .enumerate()
             .map(|(i, line)| {
                 let abs = offset + i;
                 let is_current = search.is_current_match_line(abs);
                 let is_match = search.is_match_line(abs);
                 if !is_match && !is_current {
-                    return line.clone();
+                    return line;
                 }
                 let hi_color = if is_current {
                     current_color
                 } else {
                     match_color
                 };
-                highlight_query_in_line(line, &search.query, hi_color, is_current)
+                highlight_query_in_line(&line, &search.query, hi_color, is_current)
             })
             .collect()
     } else {
-        visible.to_vec()
+        visible
     };
 
     // Selection paints last: it is the thing the user is actively pointing at,
