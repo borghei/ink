@@ -27,23 +27,38 @@ pub(super) fn layout_table<'a>(
 
     let num_cols = headers.len();
     let overhead = num_cols + 1 + num_cols * 2; // borders + padding
-                                                // A top-level table wider than the text column may use the room the
-                                                // reader offers beyond it, centred there; see `WideTables`.
-    let natural = ideal_widths(&headers, &rows).iter().sum::<usize>() + overhead;
+                                                // Measured once: whether the table may go wide and how it fits both
+                                                // need the columns' natural widths, and the narrowest ones are worked
+                                                // out only if it has to wrap.
+    let ideal = ideal_widths(&headers, &rows);
+    let min = std::cell::OnceCell::new();
+    let fit = |available: usize| {
+        fit_columns(
+            &ideal,
+            || min.get_or_init(|| min_widths(&headers, &rows, &ideal)),
+            available,
+        )
+    };
+    // A top-level table wider than the text column may use the room the
+    // reader offers beyond it, centred there; see `WideTables`.
+    let natural = ideal.iter().sum::<usize>() + overhead;
     // Only when the grid then fits: a table stacked as records gains nothing
     // from the room and stays in the text column.
-    let (max_width, margin) = match ctx.wide_tables {
-        Some(wide)
-            if ctx.record_headings
-                && natural > ctx.width
-                && wide.width > ctx.width
-                && column_widths(&headers, &rows, wide.width.saturating_sub(overhead))
-                    .is_some() =>
-        {
-            let w = natural.min(wide.width);
-            (w, wide.left + (wide.width - w) / 2)
+    let wide = match ctx.wide_tables {
+        Some(wide) if ctx.record_headings && natural > ctx.width && wide.width > ctx.width => {
+            fit(wide.width.saturating_sub(overhead)).map(|widths| (wide, widths))
         }
-        _ => (ctx.width, ctx.margin),
+        _ => None,
+    };
+    let (max_width, margin, wide_widths) = match wide {
+        Some((wide, widths)) => {
+            let w = natural.min(wide.width);
+            // At `w` the columns get what they got at the full width: the
+            // natural widths when they fit (`w` is then `natural`), else
+            // `w` is that width.
+            (w, wide.left + (wide.width - w) / 2, Some(widths))
+        }
+        None => (ctx.width, ctx.margin, None),
     };
     let margin_str = " ".repeat(margin);
     let alignments: Vec<TableAlignment> = match &node.data.borrow().value {
@@ -58,7 +73,7 @@ pub(super) fn layout_table<'a>(
     let grid = if overhead > max_width {
         None
     } else {
-        column_widths(&headers, &rows, available)
+        wide_widths.or_else(|| fit(available))
     };
     let col_widths = match grid {
         Some(widths) => widths,
@@ -70,7 +85,7 @@ pub(super) fn layout_table<'a>(
             return;
         }
         // A header-only table has no records to stack; squeeze it.
-        None => squeeze_widths(&ideal_widths(&headers, &rows), available),
+        None => squeeze_widths(&ideal, available),
     };
 
     let border_color = &theme.colors.table_border;
@@ -190,28 +205,40 @@ fn min_widths(headers: &[Cell], rows: &[Vec<Cell>], ideal: &[usize]) -> Vec<usiz
         .collect()
 }
 
-/// Column widths that sum to at most `available`: natural widths when they
-/// fit, otherwise every column gets its minimum and the room left over goes
-/// to the columns that want more, in proportion to how much more. `None`
-/// when even the minimums don't fit side by side.
+/// [`fit_columns`] for a table's cells.
+#[cfg(test)]
 fn column_widths(headers: &[Cell], rows: &[Vec<Cell>], available: usize) -> Option<Vec<usize>> {
     let ideal = ideal_widths(headers, rows);
-    if ideal.iter().sum::<usize>() <= available {
-        return Some(ideal);
-    }
     let min = min_widths(headers, rows, &ideal);
+    fit_columns(&ideal, || &min, available)
+}
+
+/// Column widths that sum to at most `available`: the natural widths
+/// (`ideal`) when they fit, otherwise every column gets its minimum (`min`,
+/// asked for only then) and the room left over goes to the columns that want
+/// more, in proportion to how much more. `None` when even the minimums don't
+/// fit side by side.
+fn fit_columns<'m>(
+    ideal: &[usize],
+    min: impl FnOnce() -> &'m [usize],
+    available: usize,
+) -> Option<Vec<usize>> {
+    if ideal.iter().sum::<usize>() <= available {
+        return Some(ideal.to_vec());
+    }
+    let min = min();
     let min_total: usize = min.iter().sum();
     if min_total > available {
         return None;
     }
     let slack = available - min_total;
-    let wants: Vec<usize> = ideal.iter().zip(&min).map(|(i, m)| i - m).collect();
+    let wants: Vec<usize> = ideal.iter().zip(min).map(|(i, m)| i - m).collect();
     let total_want: usize = wants.iter().sum();
     // `slack < total_want` here (the natural widths didn't fit), so no
     // column is offered more than it wants. Shares are floored, and the
     // columns with the largest remainders take the columns left over, so
     // the widths fill `available` exactly.
-    let mut widths = min;
+    let mut widths = min.to_vec();
     let mut remainders = Vec::with_capacity(widths.len());
     let mut given = 0;
     for (i, want) in wants.iter().enumerate() {
