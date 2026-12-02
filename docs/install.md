@@ -111,6 +111,12 @@ nixpkgs.overlays = [ ink.overlays.default ];
 home.packages = [ pkgs.ink-md ];
 ```
 
+ink's license allows redistribution but not selling, which Nix counts as unfree. The flake's own packages allow that already. With the overlay, allow it in your configuration:
+
+```nix
+nixpkgs.config.allowUnfreePredicate = pkg: lib.getName pkg == "ink-md";
+```
+
 ## .deb and .rpm packages
 
 Download the package from the [releases page](https://github.com/borghei/ink/releases), then:
