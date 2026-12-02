@@ -677,7 +677,7 @@ impl<'g> Reader<'g> {
 
         // The first key, click or wheel turn takes the update notice down,
         // and still does what it does: `q` quits at once, as always. A click
-        // on the notice opens the release page.
+        // on the notice opens the release notes.
         if self.notice.is_some() {
             match action {
                 Action::None | Action::Resize(..) => {}

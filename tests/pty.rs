@@ -1396,7 +1396,7 @@ fn run_with_config_home(home: &std::path::Path) -> (Vec<u8>, usize) {
 #[test]
 fn an_update_is_announced_once_and_the_first_key_takes_it_down() {
     let version = env!("CARGO_PKG_VERSION");
-    let url = format!("releases/tag/v{version}");
+    let url = format!("changelog.html#v{version}");
     // A first run after an update: no record of the last version yet.
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join("ink")).unwrap();
@@ -1422,6 +1422,6 @@ fn an_update_is_announced_once_and_the_first_key_takes_it_down() {
 fn update_notice_false_in_the_config_turns_the_notice_off() {
     let home = config_home(QUIET);
     let (out, _) = run_with_config_home(home.path());
-    assert!(!contains(&out, b"releases/tag/v"), "notice shown");
+    assert!(!contains(&out, b"changelog.html#v"), "notice shown");
     assert!(!home.path().join("ink/last-version").exists());
 }

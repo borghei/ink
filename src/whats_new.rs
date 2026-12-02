@@ -22,7 +22,7 @@ pub const STATE_FILE: &str = "last-version";
 /// How many changelog headlines the notice names at most.
 const MAX_HEADLINES: usize = 3;
 
-/// A notice due to be shown: the version, its headlines and the release page.
+/// A notice due to be shown: the version, its headlines and its release notes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     pub version: String,
@@ -74,10 +74,11 @@ impl Notice {
     }
 }
 
-/// The GitHub release page for `version`, from the crate's `repository`.
+/// The release notes for `version` on the website's changelog page, from
+/// the crate's `homepage`. The page has an anchor per version, `v0.16.0`.
 pub fn release_url(version: &str) -> String {
-    let repo = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
-    format!("{repo}/releases/tag/v{version}")
+    let site = env!("CARGO_PKG_HOMEPAGE").trim_end_matches('/');
+    format!("{site}/changelog.html#v{version}")
 }
 
 /// Whether to show the notice, given the version stored last time and the
@@ -266,13 +267,13 @@ mod tests {
         let n = Notice::new("9.9.9", LOG);
         let (text, url) = n.fit(200, false);
         assert_eq!(text, "ink 9.9.9 \u{2014} see what's new: ");
-        assert_eq!(url, "https://github.com/borghei/ink/releases/tag/v9.9.9");
+        assert_eq!(url, "https://borghei.github.io/ink/changelog.html#v9.9.9");
     }
 
     #[test]
     fn the_line_fits_the_width_and_keeps_the_url() {
         let n = Notice::new("0.15.0", LOG);
-        let url = "https://github.com/borghei/ink/releases/tag/v0.15.0";
+        let url = "https://borghei.github.io/ink/changelog.html#v0.15.0";
         let (text, u) = n.fit(400, false);
         assert_eq!(u, url);
         assert_eq!(
@@ -280,7 +281,7 @@ mod tests {
             "ink 0.15.0: Footnotes open in a popup \u{b7} Wide tables can use the whole window \
              \u{b7} The last sections of a document can be current \u{2014} learn more: "
         );
-        for width in [63, 80, 100, 120, 150, 200] {
+        for width in [64, 81, 100, 120, 150, 200] {
             let (text, u) = n.fit(width, false);
             assert_eq!(u, url);
             assert!(text.width() + u.width() <= width, "{width}: {text}{u}");
@@ -290,9 +291,9 @@ mod tests {
             text,
             "ink 0.15.0: Footnotes open in a popup \u{2014} learn more: "
         );
-        let (text, _) = n.fit(80, false);
+        let (text, _) = n.fit(81, false);
         assert_eq!(text, "ink 0.15.0 \u{2014} see what's new: ");
-        let (text, _) = n.fit(63, false);
+        let (text, _) = n.fit(64, false);
         assert_eq!(text, "what's new: ");
         let (text, _) = n.fit(10, false);
         assert_eq!(text, "");
@@ -371,10 +372,10 @@ mod tests {
     }
 
     #[test]
-    fn the_url_names_the_release_tag() {
+    fn the_url_names_the_version_on_the_changelog_page() {
         assert_eq!(
             release_url("0.16.0"),
-            "https://github.com/borghei/ink/releases/tag/v0.16.0"
+            "https://borghei.github.io/ink/changelog.html#v0.16.0"
         );
     }
 }

@@ -782,7 +782,7 @@ pub fn render_flash_bar(frame: &mut Frame, area: Rect, message: &str, t: &theme:
 }
 
 /// Render the "what's new" notice in the status bar: the text, then the
-/// release page's URL underlined in the link colour.
+/// release notes' URL underlined in the link colour.
 pub fn render_notice_bar(
     frame: &mut Frame,
     area: Rect,
