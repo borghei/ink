@@ -207,6 +207,39 @@ pub fn layout_document_with_source<'a>(
     graphics_font: Option<(u16, u16)>,
     wide_tables: Option<WideTables>,
 ) -> LayoutResult {
+    layout_document_opts(
+        root,
+        source,
+        theme,
+        width,
+        spacing,
+        center_margin,
+        base_dir,
+        images,
+        graphics_font,
+        wide_tables,
+        true,
+    )
+}
+
+/// `layout_document_with_source`, choosing whether code blocks are
+/// syntax-highlighted. Colourless output passes `false`: highlighting is most
+/// of the layout cost of a code-heavy document and its colours would be
+/// dropped. The text is the same either way.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_document_opts<'a>(
+    root: &'a AstNode<'a>,
+    source: Option<&str>,
+    theme: &Theme,
+    width: u16,
+    spacing: Spacing,
+    center_margin: usize,
+    base_dir: Option<&std::path::Path>,
+    images: ImageMode,
+    graphics_font: Option<(u16, u16)>,
+    wide_tables: Option<WideTables>,
+    highlight: bool,
+) -> LayoutResult {
     let mut lines: Vec<StyledLine> = Vec::new();
     let headings = std::cell::RefCell::new(Vec::new());
     let image_specs = std::cell::RefCell::new(Vec::new());
@@ -221,6 +254,7 @@ pub fn layout_document_with_source<'a>(
         spacing,
         margin: center_margin,
         syntax_set: crate::highlight::syntax_set(),
+        highlight,
         theme_set: crate::highlight::theme_set(),
         base_dir,
         images,
@@ -286,6 +320,9 @@ struct LayoutContext<'a> {
     spacing: Spacing,
     margin: usize,
     syntax_set: &'a SyntaxSet,
+    /// Syntax-highlight code blocks. Off for colourless output, where the
+    /// colours would be thrown away: each code line is then one span.
+    highlight: bool,
     theme_set: &'a ThemeSet,
     base_dir: Option<&'a std::path::Path>,
     images: ImageMode,
@@ -479,6 +516,7 @@ fn record_footnote<'a>(node: &'a AstNode<'a>, name: &str, ctx: &LayoutContext) {
         spacing: ctx.spacing,
         margin: 0,
         syntax_set: ctx.syntax_set,
+        highlight: ctx.highlight,
         theme_set: ctx.theme_set,
         base_dir: ctx.base_dir,
         // Pictures belong in the document; in a note their alt text shows.
@@ -1208,7 +1246,20 @@ fn layout_code_block(info: &str, literal: &str, ctx: &LayoutContext, lines: &mut
     for code_line in LinesWithEndings::from(literal) {
         // Build the highlighted spans for this source line.
         let mut content: Vec<StyledSpan> = Vec::new();
-        if let Ok(ranges) = highlighter.highlight_line(code_line, ctx.syntax_set) {
+        if !ctx.highlight {
+            // Colourless output: the same text as one span. Wrapping counts
+            // columns across spans, so the lines break in the same places.
+            let text = code_line.trim_end_matches('\n');
+            if !text.is_empty() {
+                content.push(StyledSpan {
+                    text: text.to_string(),
+                    style: SpanStyle {
+                        fg: Some(ctx.theme.colors.code_fg.clone()),
+                        ..Default::default()
+                    },
+                });
+            }
+        } else if let Ok(ranges) = highlighter.highlight_line(code_line, ctx.syntax_set) {
             for (style, text) in ranges {
                 let trimmed = text.trim_end_matches('\n');
                 if !trimmed.is_empty() {
@@ -1368,6 +1419,7 @@ fn layout_blockquote<'a>(
         spacing: ctx.spacing,
         margin: 0, // margin handled by parent
         syntax_set: ctx.syntax_set,
+        highlight: ctx.highlight,
         theme_set: ctx.theme_set,
         base_dir: ctx.base_dir,
         images: ctx.images,
@@ -1599,6 +1651,7 @@ fn layout_list<'a>(
         spacing: ctx.spacing,
         margin: 0,
         syntax_set: ctx.syntax_set,
+        highlight: ctx.highlight,
         theme_set: ctx.theme_set,
         base_dir: ctx.base_dir,
         images: ctx.images,
@@ -1724,6 +1777,7 @@ fn layout_description_list<'a>(
         spacing: ctx.spacing,
         margin: 0,
         syntax_set: ctx.syntax_set,
+        highlight: ctx.highlight,
         theme_set: ctx.theme_set,
         base_dir: ctx.base_dir,
         images: ctx.images,
@@ -2620,6 +2674,7 @@ fn with_test_ctx<R>(f: impl FnOnce(&LayoutContext) -> R) -> R {
         spacing: Spacing::Normal,
         margin: 0,
         syntax_set: crate::highlight::syntax_set(),
+        highlight: true,
         theme_set: crate::highlight::theme_set(),
         base_dir: None,
         images: ImageMode::Off,

@@ -35,8 +35,10 @@ pub fn render_plain_with_color(source: &str, args: &Args, color: bool) -> Result
     let margin: usize = 2;
     let width = args.width.columns().unwrap_or(80);
     let content_width = width.saturating_sub(margin as u16).max(8);
-    let styled_lines = layout::layout_document(
+    // Without colour there is nothing to highlight code with.
+    let styled_lines = layout::layout_document_opts(
         root,
+        None,
         &t,
         content_width,
         args.spacing,
@@ -44,6 +46,8 @@ pub fn render_plain_with_color(source: &str, args: &Args, color: bool) -> Result
         None,
         args.images,
         None, // plain output never uses graphics protocols
+        None,
+        color,
     )
     .lines;
 
@@ -118,4 +122,69 @@ pub fn render_plain_with_color(source: &str, args: &Args, color: bool) -> Result
     }
 
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Code in several languages, lines long enough to wrap (one with wide
+    /// characters), tabs, blank lines, `\r\n`, and code inside a list, a quote
+    /// and a footnote.
+    const CODE_HEAVY: &str = "# Code\n\n\
+```rust\nfn main() {\n\tlet v: Vec<u32> = (0..10).map(|x| x * 2).collect(); // a comment long enough to wrap the box at forty columns\n\n    println!(\"{v:?} ✓ 日本語のテキストはここで折り返します日本語のテキスト\");\n}\n```\n\n\
+```python\r\ndef f(x):\r\n    \"\"\"doc\"\"\"\r\n    return [y**2 for y in range(x) if y % 2 == 0]\r\n```\n\n\
+- item\n\n  ```sh\n  echo \"$HOME\" | tr a-z A-Z  # and a long trailing comment that wraps\n  ```\n\n\
+> ```json\n> {\"key\": [1, 2, 3], \"other\": {\"nested\": true}}\n> ```\n\n\
+```\nno language at all\n```\n\n\
+```nosuchlang\nunknown language\n```\n\n\
+Text with a note.[^n]\n\n[^n]: ```c\n    int main(void) { return 0; }\n    ```\n";
+
+    /// Colourless output skips highlighting; its text must be exactly what
+    /// the highlighted layout shows, colours removed.
+    #[test]
+    fn colourless_output_matches_highlighted_text() {
+        let args = Args {
+            width: crate::Width::Columns(40),
+            images: crate::image::ImageMode::Off,
+            ..Default::default()
+        };
+        let out = render_plain_with_color(CODE_HEAVY, &args, false).unwrap();
+
+        let content = frontmatter::prepare(CODE_HEAVY, false);
+        let content = crate::wikilink::process_wikilinks(&content);
+        let arena = Arena::new();
+        let root = parse_document(&arena, &content, &parser::options_for(&content));
+        let highlighted = layout::layout_document(
+            root,
+            &theme::resolve_theme(&args.theme),
+            38,
+            args.spacing,
+            2,
+            None,
+            args.images,
+            None,
+        );
+        let mut expected = String::new();
+        for line in &highlighted.lines {
+            for span in &line.spans {
+                expected.push_str(&span.text);
+            }
+            expected.push('\n');
+        }
+        // The highlighted layout really did split code into tokens.
+        let rust_line = highlighted
+            .lines
+            .iter()
+            .find(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect::<String>()
+                    .contains("fn main")
+            })
+            .unwrap();
+        assert!(rust_line.spans.len() > 4, "{rust_line:?}");
+        assert_eq!(out, expected);
+    }
 }
