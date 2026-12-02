@@ -416,6 +416,15 @@ pub(crate) fn exit_if_signalled() {
 }
 
 pub fn run(source: String, args: Args) -> Result<AppExit> {
+    run_with_notice(source, args, None)
+}
+
+/// [`run`], showing `notice` in the status bar for the first few seconds.
+pub(crate) fn run_with_notice(
+    source: String,
+    args: Args,
+    notice: Option<crate::whats_new::Notice>,
+) -> Result<AppExit> {
     let mouse_capture = args.mouse_capture;
 
     // Probe the terminal for a graphics protocol (Kitty/iTerm2/Sixel) BEFORE
@@ -437,7 +446,7 @@ pub fn run(source: String, args: Args) -> Result<AppExit> {
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    let result = run_inner(&mut terminal, source, args, &graphics);
+    let result = run_inner(&mut terminal, source, args, &graphics, notice);
 
     restore_terminal()?;
     exit_if_signalled();
@@ -508,6 +517,12 @@ struct Reader<'g> {
     selection: SelectionState,
     // Transient status message ("copied 84 chars") and when it was set.
     flash: Option<(String, Instant)>,
+    // What's new in this version, and when it went up. Stays in the status
+    // bar (behind any flash) until a key, a click or the wheel, or until it
+    // times out.
+    notice: Option<(crate::whats_new::Notice, Instant)>,
+    // Where the status bar was last drawn: a click on the notice opens it.
+    bar_rect: Rect,
     // Where the document was last drawn, for translating mouse coordinates.
     doc_rect: Rect,
     // Where the TOC's heading list was last drawn (empty when hidden), for
@@ -618,6 +633,8 @@ impl<'g> Reader<'g> {
                 last_click: None,
             },
             flash: None,
+            notice: None,
+            bar_rect: Rect::new(0, 0, 0, 0),
             doc_rect: Rect::new(0, 0, 0, 0),
             toc_rect: Rect::new(0, 0, 0, 0),
             theme_gen,
@@ -665,6 +682,30 @@ impl<'g> Reader<'g> {
     ) -> Result<Option<AppExit>> {
         // Any recognized action changes state → redraw on the next iteration.
         self.dirty = true;
+
+        // The first key, click or wheel turn takes the update notice down,
+        // and still does what it does; a click on the notice opens it. As
+        // with search matches, the first Esc/q only dismisses: pressing Esc
+        // at a notice must not close the document.
+        if self.notice.is_some() {
+            match action {
+                Action::None | Action::Resize(..) => {}
+                Action::MouseDrag(..) | Action::MouseUp(..) => {}
+                Action::ExitApp => {
+                    self.notice = None;
+                    return Ok(None);
+                }
+                Action::MouseDown(col, row) if self.bar_rect.contains(Position::new(col, row)) => {
+                    if let Some((notice, _)) = self.notice.take() {
+                        if let Some(url) = web_target(&notice.url) {
+                            let _ = open::that_detached(&url);
+                        }
+                    }
+                    return Ok(None);
+                }
+                _ => self.notice = None,
+            }
+        }
 
         // The wheel scrolls what is under the pointer: the sidebar, or
         // (as an ordinary scroll) the document. With a popup open it goes to
@@ -1573,6 +1614,7 @@ impl<'g> Reader<'g> {
         self.settle_resize(terminal, viewport_height)?;
         self.drop_hidden_toc_focus(terminal.size()?.width);
         self.expire_flash();
+        self.expire_notice();
 
         // The heading list sits under the sidebar's title row.
         let toc_rows = viewport_height.saturating_sub(1) as usize;
@@ -1703,6 +1745,16 @@ impl<'g> Reader<'g> {
         }
     }
 
+    /// The update notice is worth ten seconds of the status bar.
+    fn expire_notice(&mut self) {
+        if let Some((_, at)) = self.notice {
+            if at.elapsed() >= Duration::from_secs(10) {
+                self.notice = None;
+                self.dirty = true;
+            }
+        }
+    }
+
     /// Draw the reader, and mark it clean.
     fn draw(&mut self, terminal: &mut Tui, view: View) -> Result<()> {
         terminal.draw(|frame| self.render(frame, view))?;
@@ -1822,6 +1874,7 @@ impl<'g> Reader<'g> {
 
         render_images(frame, tab, doc_area, &t);
         self.render_overlays(frame, main_area, doc_area, &t);
+        self.bar_rect = bottom_bar_area;
         self.render_bottom_bar(frame, bottom_bar_area, tab_info, &t);
     }
 
@@ -1902,6 +1955,8 @@ impl<'g> Reader<'g> {
             render::render_search_bar(frame, bottom_bar_area, &self.search, t);
         } else if tab.toc.nav.focused {
             render::render_toc_bar(frame, bottom_bar_area, tab.toc.nav.filter.is_some(), t);
+        } else if let Some((ref notice, _)) = self.notice {
+            render::render_notice_bar(frame, bottom_bar_area, notice, t);
         } else {
             render::render_bottom_bar(
                 frame,
@@ -1977,9 +2032,11 @@ fn run_inner(
     source: String,
     args: Args,
     graphics: &crate::graphics::Graphics,
+    notice: Option<crate::whats_new::Notice>,
 ) -> Result<AppExit> {
     let size = terminal.size()?;
     let mut reader = Reader::new(source, args, graphics, size.width);
+    reader.notice = notice.map(|n| (n, Instant::now()));
     loop {
         if termination_requested() {
             return Ok(AppExit::Quit);

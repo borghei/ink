@@ -23,6 +23,8 @@ ink config init   # write a commented starter config there
 
 Command-line flags override the config for one run.
 
+ink also keeps a one-line `last-version` file in this folder: the version it last ran as, so it knows when to say what's new after an update.
+
 ## Settings
 
 Every setting is optional. These are the defaults:
@@ -64,6 +66,10 @@ clipboard = "auto"
 # Plain ASCII borders, bullets and markers. Unset: automatic on TERM=linux
 # and non-UTF-8 locales.
 # ascii = false
+
+# After an update, the status bar says what's new in the release, with a
+# link to its notes, until the first key or for ten seconds. false: never.
+update_notice = true
 
 [keybindings]
 preset = "default"

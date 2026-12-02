@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **ink says what's new after an update.** The first time the reader opens after ink was updated, the status bar names the release's main changes, taken from this changelog, and links to its release notes on GitHub. A click on it opens them; any key, or ten seconds, puts the usual status bar back, and the first `q` or `Esc` only does that, so dismissing the line doesn't close the document. It never blocks the reader, never touches the network, and stays quiet in `--plain` output, pipes, slides and subcommands. ink remembers the last version it ran as in a `last-version` file next to the config. `[behavior] update_notice = false` turns it off.
+
 ## 0.15.0 — 2026-11-08
 
 ### Added

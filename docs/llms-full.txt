@@ -146,6 +146,7 @@ frontmatter = false
 browser_loop = false   # return to browser after closing a doc
 mouse_capture = true    # set false to let the terminal handle clicks/selection
 clipboard = "auto"      # auto | osc52 | native | off — how copied text reaches the clipboard
+update_notice = true    # set false to skip the one-line "what's new" after an update
 
 [keybindings]
 preset = "emacs"        # default | vim | emacs
