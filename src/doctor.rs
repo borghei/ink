@@ -224,28 +224,32 @@ fn theme_section(r: &mut String, ctx: &Context) {
     use crate::theme::detect::BackgroundSource;
     let _ = writeln!(r, "\n[theme]");
     let theme = ctx.theme;
-    match ctx.theme_origin {
-        ThemeOrigin::Flag => {
-            let _ = writeln!(r, "theme                = {theme} (from --theme)");
-        }
-        ThemeOrigin::Config => {
-            let _ = writeln!(r, "theme                = {theme} (from config)");
-        }
-        ThemeOrigin::Auto => {
-            let bg = crate::theme::detect::background();
-            let resolved = if bg.dark { "dark" } else { "light" };
-            let why = match &bg.source {
-                BackgroundSource::Osc11 {
-                    rgb: (r8, g8, b8),
-                    raw,
-                } => format!("terminal background {raw} = #{r8:02x}{g8:02x}{b8:02x}, via OSC 11"),
-                BackgroundSource::Colorfgbg(v) => format!("COLORFGBG={v}"),
-                BackgroundSource::Default => "default; nothing reported a background".into(),
-            };
-            let _ = writeln!(r, "theme                = auto -> {resolved} ({why})");
-            let _ = writeln!(r, "background query     = {}", bg.query);
-        }
+    let origin = match ctx.theme_origin {
+        ThemeOrigin::Flag => "from --theme; ",
+        ThemeOrigin::Config => "from config; ",
+        ThemeOrigin::Auto => "",
+    };
+    if !crate::theme::follows_background(theme) {
+        let origin = origin.trim_end_matches("; ");
+        let _ = writeln!(r, "theme                = {theme} ({origin})");
+        return;
     }
+    // `auto` and `github` pick a variant from the background.
+    let bg = crate::theme::detect::background();
+    let resolved = crate::theme::resolve_theme(theme).name;
+    let why = match &bg.source {
+        BackgroundSource::Osc11 {
+            rgb: (r8, g8, b8),
+            raw,
+        } => format!("terminal background {raw} = #{r8:02x}{g8:02x}{b8:02x}, via OSC 11"),
+        BackgroundSource::Colorfgbg(v) => format!("COLORFGBG={v}"),
+        BackgroundSource::Default => "default; nothing reported a background".into(),
+    };
+    let _ = writeln!(
+        r,
+        "theme                = {theme} -> {resolved} ({origin}{why})"
+    );
+    let _ = writeln!(r, "background query     = {}", bg.query);
 }
 
 fn clipboard_section(r: &mut String, ctx: &Context) {
@@ -453,6 +457,28 @@ mod tests {
         }
         assert!(report.contains("mouse capture        = off (--no-mouse)"));
         assert!(report.contains("dracula (from --theme)"));
+    }
+
+    /// `github` reports the variant it picked and why, like `auto`.
+    #[test]
+    fn github_theme_reports_its_variant() {
+        let mut c = ctx(&[]);
+        c.theme = "github";
+        c.theme_origin = ThemeOrigin::Config;
+        let mut r = String::new();
+        theme_section(&mut r, &c);
+        let variant = if crate::theme::detect::is_dark_background() {
+            "github-dark"
+        } else {
+            "github-light"
+        };
+        assert!(
+            r.contains(&format!(
+                "theme                = github -> {variant} (from config; "
+            )),
+            "{r}"
+        );
+        assert!(r.contains("background query"), "{r}");
     }
 
     #[test]

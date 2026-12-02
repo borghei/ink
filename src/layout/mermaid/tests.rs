@@ -1084,6 +1084,10 @@ fn pie_slices_take_distinct_colours_until_the_palette_runs_out() {
     for name in [
         "dark",
         "light",
+        "github-dark",
+        "github-light",
+        "vscode-dark",
+        "vscode-light",
         "dracula",
         "catppuccin",
         "nord",

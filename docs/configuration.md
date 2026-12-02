@@ -28,8 +28,9 @@ Command-line flags override the config for one run.
 Every setting is optional. These are the defaults:
 
 ```toml
-# dark, light, dracula, catppuccin, nord, tokyo-night, gruvbox, solarized,
-# terminal, or the name of a custom theme. Unset: match the terminal background.
+# dark, light, github, github-dark, github-light, vscode-dark, vscode-light,
+# dracula, catppuccin, nord, tokyo-night, gruvbox, solarized, terminal, or the
+# name of a custom theme. Unset: match the terminal background.
 # theme = "dark"
 
 # Max text width: 20 to 1000 columns, or "narrow" (60), "wide" (100) or

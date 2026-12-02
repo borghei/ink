@@ -183,6 +183,22 @@ fn doctor_reports_a_dark_background_from_osc_11() {
     assert!(text.contains("auto -> dark"), "{text}");
 }
 
+/// `--theme github` asks the terminal for its background like `auto` does,
+/// and picks github-light on a light one.
+#[test]
+fn the_github_theme_follows_a_light_background() {
+    let s = run_in_pty(
+        &["--theme", "github", "doctor"],
+        &[],
+        answer_osc11(b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c"),
+    );
+    let text = String::from_utf8_lossy(&s.output);
+    assert!(
+        text.contains("github -> github-light (from --theme; ") && text.contains("via OSC 11"),
+        "{text}"
+    );
+}
+
 #[test]
 fn an_explicit_theme_never_queries_the_terminal() {
     let s = run_in_pty(&["--theme", "dracula", "doctor"], &[], |_, _| None);

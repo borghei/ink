@@ -72,7 +72,7 @@ ink is a feature-rich terminal markdown reader built in Rust. It renders markdow
 - Browser opens a file then exits by default; press Shift+B to reopen, or set behavior.browser_loop = true to return automatically
 
 ### Themes
-- 9 built-in themes: dark, light, dracula, catppuccin, nord, tokyo-night, gruvbox, solarized, terminal (follows the terminal's own 16-colour palette)
+- 14 built-in themes: dark, light, github (github-dark or github-light by terminal background), github-dark, github-light (markdown as github.com shows it), vscode-dark, vscode-light (VS Code Dark Modern / Light Modern), dracula, catppuccin, nord, tokyo-night, gruvbox, solarized, terminal (follows the terminal's own 16-colour palette)
 - Auto-detection of terminal background (dark/light) by querying the terminal (OSC 11), falling back to COLORFGBG
 - 24-bit, 256-colour and 16-colour output chosen from the terminal; --ascii (or [behavior] ascii = true) draws borders, bullets and markers in plain ASCII, automatic on the Linux console and non-UTF-8 locales
 - --no-mouse leaves the mouse to the terminal for one session

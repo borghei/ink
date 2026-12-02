@@ -16,7 +16,7 @@ ink is a command-line tool that renders markdown files in the terminal with rich
 - Interactive TUI with multi-tab support, in-document search (n/N to cycle matches), keyboard link opening (press f), footnotes that open in a popup, a help overlay (?), and a table of contents sidebar
 - Text selection and clipboard copy: v/V for character- and line-wise visual selection (y copies), mouse drag with double-click word and triple-click line, c to copy a code block's raw source, Y to copy the current section's markdown; delivered over OSC 52 (works across SSH/tmux) and a native helper (pbcopy/wl-copy/xclip/xsel/clip.exe)
 - File browser mode for exploring directories of markdown files
-- 9 built-in color themes (including terminal, which follows your terminal's palette) with auto dark/light detection, live theme picker that saves to config, plus custom TOML themes
+- 14 built-in color themes (including GitHub and VS Code looks, and terminal, which follows your terminal's palette) with auto dark/light detection, live theme picker that saves to config, plus custom TOML themes
 - Presentation mode (split on --- separators), navigate with arrows/space
 - Watch mode for live-reloading on file changes
 - Pager mode: `ink --plain` on a TTY pages long output through $PAGER (like bat); --line-range START:END renders only those source lines

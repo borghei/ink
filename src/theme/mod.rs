@@ -4,10 +4,16 @@ pub mod detect;
 
 use serde::Deserialize;
 
-/// The built-in theme names, in display order.
+/// The built-in theme names, in display order: ink's own pair, then the
+/// looks people already know (GitHub, VS Code), then the classic schemes.
 pub const BUILTIN_THEMES: &[&str] = &[
     "dark",
     "light",
+    "github",
+    "github-dark",
+    "github-light",
+    "vscode-dark",
+    "vscode-light",
     "dracula",
     "catppuccin",
     "nord",
@@ -131,19 +137,36 @@ fn warn_theme_fallback_once(name: &str, reason: &str) {
     });
 }
 
+/// Does this theme name pick its light or dark variant from the terminal
+/// background? `auto` (dark/light) and `github` (github-dark/github-light).
+/// The name itself is what the picker shows and the config saves.
+pub fn follows_background(name: &str) -> bool {
+    matches!(name, "auto" | "github")
+}
+
+/// The variant of a [`follows_background`] theme for a dark or light
+/// background.
+fn background_variant(name: &str, dark: bool) -> Theme {
+    match (name, dark) {
+        ("github", true) => builtin::github_dark(),
+        ("github", false) => builtin::github_light(),
+        (_, true) => builtin::dark(),
+        (_, false) => builtin::light(),
+    }
+}
+
 pub fn resolve_theme(name: &str) -> Theme {
-    if name == "auto" {
-        let is_dark = detect::is_dark_background();
-        return if is_dark {
-            builtin::dark()
-        } else {
-            builtin::light()
-        };
+    if follows_background(name) {
+        return background_variant(name, detect::is_dark_background());
     }
 
     match name {
         "dark" => builtin::dark(),
         "light" => builtin::light(),
+        "github-dark" => builtin::github_dark(),
+        "github-light" => builtin::github_light(),
+        "vscode-dark" => builtin::vscode_dark(),
+        "vscode-light" => builtin::vscode_light(),
         "dracula" => builtin::dracula(),
         "catppuccin" => builtin::catppuccin(),
         "nord" => builtin::nord(),
@@ -408,5 +431,111 @@ mod hex_tests {
         assert_eq!(hex_to_rgb("€€"), (200, 200, 200)); // 6 bytes, 2 chars
         assert_eq!(hex_to_rgb("#ααα"), (200, 200, 200)); // 6 bytes, 3 chars
         assert_eq!(hex_to_rgb("fff"), (200, 200, 200)); // too short
+    }
+}
+
+#[cfg(test)]
+mod builtin_tests {
+    use super::*;
+
+    /// WCAG contrast ratio of two colours.
+    fn contrast(a: &str, b: &str) -> f64 {
+        let lum = |c: &str| {
+            let (r, g, b) = hex_to_rgb(c);
+            let lin = |v: u8| {
+                let v = v as f64 / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// Every built-in name reaches its own theme, never the unknown-theme
+    /// fallback, and its code theme exists.
+    #[test]
+    fn every_builtin_resolves_to_itself_with_its_code_theme() {
+        for &name in BUILTIN_THEMES {
+            let t = resolve_theme(name);
+            let expected = match name {
+                "github" => background_variant("github", detect::is_dark_background()).name,
+                "tokyo-night" => "dark".to_string(),
+                _ => name.to_string(),
+            };
+            assert_eq!(t.name, expected, "{name}");
+            assert!(
+                crate::highlight::theme_set()
+                    .themes
+                    .contains_key(&t.code_theme),
+                "{name}: no code theme {}",
+                t.code_theme
+            );
+        }
+    }
+
+    /// `github` follows the terminal background exactly like `auto`.
+    #[test]
+    fn github_follows_the_background() {
+        assert!(follows_background("github"));
+        assert!(follows_background("auto"));
+        assert!(!follows_background("github-dark"));
+        assert!(!follows_background("dark"));
+        assert_eq!(background_variant("github", true).name, "github-dark");
+        assert_eq!(background_variant("github", false).name, "github-light");
+        assert_eq!(background_variant("auto", true).name, "dark");
+        assert_eq!(background_variant("auto", false).name, "light");
+        let dark = detect::is_dark_background();
+        assert_eq!(
+            resolve_theme("github").name,
+            if dark { "github-dark" } else { "github-light" }
+        );
+    }
+
+    /// The design-system rules at the top of `builtin.rs`, for every
+    /// built-in with fixed colours.
+    #[test]
+    fn builtins_follow_the_design_rules() {
+        for &name in BUILTIN_THEMES {
+            let t = resolve_theme(name);
+            let c = &t.colors;
+            let Some(bg) = c.bg.as_deref() else { continue };
+            for search in [&c.search_match, &c.search_current] {
+                let ratio = contrast(search, bg);
+                assert!(
+                    ratio >= 3.0,
+                    "{name}: search {search} on {bg} is {ratio:.2}"
+                );
+            }
+            assert_ne!(c.status_bar_bg, bg, "{name}: status bar");
+            assert_ne!(c.code_block_bg, bg, "{name}: code block");
+            // The picker marks its selection in heading1 over status_bar_fg.
+            assert_ne!(c.heading1, c.status_bar_fg, "{name}: picker selection");
+            if !detect::is_light(hex_to_rgb(bg)) {
+                let lum = |s: &str| detect::luminance(hex_to_rgb(s));
+                assert!(lum(&c.bold) >= lum(&c.fg), "{name}: bold dimmer than text");
+            }
+        }
+    }
+
+    /// GitHub headings are the text colour, not a rainbow; levels 4–6 step
+    /// down towards GitHub's muted grey.
+    #[test]
+    fn github_headings_are_the_text_colour() {
+        for name in ["github-light", "github-dark"] {
+            let c = resolve_theme(name).colors;
+            assert_eq!(c.heading1, c.fg, "{name}");
+            assert_eq!(c.heading2, c.fg, "{name}");
+            assert_eq!(c.heading3, c.fg, "{name}");
+            assert_ne!(c.heading6, c.fg, "{name}");
+        }
+        assert_ne!(
+            resolve_theme("github-light").colors.heading1,
+            resolve_theme("light").colors.heading1
+        );
     }
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **GitHub and VS Code themes.** `github-light` and `github-dark` draw markdown the way github.com does: Primer colours, headings in the text colour rather than one colour per level, GitHub's alert colours for `> [!NOTE]` and friends, and code highlighted with GitHub's own token colours. `github` follows the terminal background like `auto` does, picking `github-dark` or `github-light`; the picker shows and saves it as `github`, and `ink doctor` reports which one it chose. `vscode-dark` and `vscode-light` are VS Code's default Dark Modern and Light Modern, with headings and code in the Dark+ and Light+ token colours. The new code colours are also available to custom themes as `code_theme = "github-dark"` and the like. A custom theme file named after one of the new themes (`github.toml`, `vscode-dark.toml`, …) is now hidden by the built-in; rename it to keep using it.
+
+### Changed
+- **The theme picker scrolls on a short terminal.** It now lists 14 themes, and on a window too short to show them all the selection could move out of sight.
+- **Charts keep distinct colours when headings share one.** Mermaid pie slices and git-graph branches are coloured with the six heading colours. A theme that draws several heading levels in one colour, as the GitHub themes and some custom themes do, now gets its five alert colours and its h1 colour instead, so slices and branches stay apart.
+
 ## 0.15.0 — 2026-11-08
 
 ### Added
