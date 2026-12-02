@@ -414,7 +414,10 @@ fn highlight_query_in_line(
     hi_color: Color,
     is_current: bool,
 ) -> Line<'static> {
-    let query_lower = query.to_lowercase();
+    // Char by char, as the search itself and the lowered text are: the
+    // string form turns a final `Σ` into `ς`, so `ΟΔΟΣ` found its line but
+    // highlighted nothing there.
+    let query_lower: String = query.chars().flat_map(char::to_lowercase).collect();
     // An empty query matches at every position — it would never advance.
     if query_lower.is_empty() {
         return line.clone();
@@ -1135,6 +1138,14 @@ mod tests {
     fn highlights_plain_ascii_match() {
         let out = highlight("Hello World", "world");
         assert_eq!(spans_of(&out), vec!["Hello ", "World"]);
+    }
+
+    #[test]
+    fn a_query_ending_in_capital_sigma_is_highlighted() {
+        let out = highlight("ΟΔΟΣ ΑΘΗΝΑΣ", "οδοΣ");
+        assert_eq!(spans_of(&out), vec!["ΟΔΟΣ", " ΑΘΗΝΑΣ"]);
+        let out = highlight("ΟΔΟΣ ΑΘΗΝΑΣ", "ΟΔΟΣ");
+        assert_eq!(spans_of(&out), vec!["ΟΔΟΣ", " ΑΘΗΝΑΣ"]);
     }
 
     #[test]

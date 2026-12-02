@@ -18,6 +18,7 @@
 - **Multi-line `$$ … $$` blocks whose lines start with `+`, `-` or `*` render as math.** Such lines were read as list items, so the formula broke into a bullet list and `\!` lost its backslash. A `$$` block spanning several lines is now treated as a block, as GitHub does; inside code blocks it is left alone.
 - **Link hints say when a link has no letter.** Only `a` to `z` can label a link, so when more than 26 different links and footnotes were on screen, `f` silently left the rest out while a click still followed them. `f` now tells you how many have no letter, and you can click them or scroll so fewer are in view.
 - **Large SVGs are scaled down to fit instead of cropped.** An SVG over 4096 units on a side was drawn at its natural size, so only its top-left corner showed, and a filter over the whole canvas could take half a minute and gigabytes of memory: a 100000-unit blur took 31 s and 5.2 GB, now 1.4 s and 370 MB.
+- **Search highlights a Greek word ending in a capital sigma.** A query like `ΟΔΟΣ` found its line, but nothing on the line was highlighted, because the highlighter lowercased the final `Σ` to `ς` while the search lowercased it to `σ`.
 
 ## 0.15.0 — 2026-11-08
 
