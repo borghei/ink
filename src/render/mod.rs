@@ -384,6 +384,12 @@ fn restyle_columns(line: &Line<'static>, from: usize, to: usize, style: Style) -
     Line::from(out)
 }
 
+/// A count as a terminal dimension: `as u16` would wrap a note or line
+/// longer than 65,535 into a tiny popup.
+fn saturating_u16(n: usize) -> u16 {
+    u16::try_from(n).unwrap_or(u16::MAX)
+}
+
 /// Lowercase `s`, and map every byte of the result back to the byte offset in
 /// `s` it came from.
 ///
@@ -708,7 +714,9 @@ pub fn render_help(frame: &mut Frame, area: Rect, t: &theme::Theme) {
         .collect();
 
     let popup_width = 48u16.min(area.width.saturating_sub(2));
-    let popup_height = (lines.len() as u16 + 4).min(area.height.saturating_sub(2));
+    let popup_height = saturating_u16(lines.len())
+        .saturating_add(4)
+        .min(area.height.saturating_sub(2));
     let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let y = area.y + (area.height.saturating_sub(popup_height)) / 2;
     let popup_area = Rect::new(x, y, popup_width, popup_height);
@@ -872,7 +880,9 @@ pub fn render_link_hints(
         })
         .collect();
 
-    let popup_height = (lines.len() as u16 + 4).min(area.height.saturating_sub(2));
+    let popup_height = saturating_u16(lines.len())
+        .saturating_add(4)
+        .min(area.height.saturating_sub(2));
     let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let y = area.y + (area.height.saturating_sub(popup_height)) / 2;
     let popup_area = Rect::new(x, y, popup_width, popup_height);
@@ -897,9 +907,9 @@ pub fn render_link_hints(
 /// each side, at most the pane; as tall as its `lines` plus the border, at
 /// most two fifths of the pane but never under five rows.
 pub fn footnote_rect(area: Rect, width: usize, lines: usize) -> Rect {
-    let w = ((width + 4).max(30) as u16).min(area.width);
+    let w = saturating_u16((width + 4).max(30)).min(area.width);
     let most = (area.height * 2 / 5).max(5);
-    let h = ((lines + 2) as u16).min(most).min(area.height);
+    let h = saturating_u16(lines + 2).min(most).min(area.height);
     let x = area.x + (area.width - w) / 2;
     let y = area.y + area.height - h;
     Rect::new(x, y, w, h)
@@ -1012,7 +1022,9 @@ pub fn render_theme_picker(
 
     let popup_width = 26u16;
     // On a short terminal the list scrolls to keep the selection in view.
-    let popup_height = (themes.len() as u16 + 4).min(area.height);
+    let popup_height = saturating_u16(themes.len())
+        .saturating_add(4)
+        .min(area.height);
     let rows = usize::from(popup_height.saturating_sub(2)).max(1);
     let scroll = selected.saturating_sub(rows - 1) as u16;
     let x = area.x + (area.width.saturating_sub(popup_width)) / 2;

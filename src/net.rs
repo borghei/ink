@@ -5,7 +5,9 @@
 //!   hosts are allowed (the user asked for them).
 //! - `content_client`: for URLs found inside documents (remote images).
 //!   Every redirect hop re-validates the target host, so a public URL cannot
-//!   bounce the request to localhost or the cloud metadata endpoint.
+//!   bounce the request to localhost or the cloud metadata endpoint, and its
+//!   resolver refuses private answers, so the address checked is the address
+//!   connected to (no DNS rebinding between the check and the connect).
 //!
 //! All fetches enforce a hard response-size cap via streamed reads — a
 //! Content-Length header is checked first, but never trusted as the only
@@ -14,8 +16,8 @@
 use anyhow::{bail, Context, Result};
 use reqwest::blocking::Client;
 use std::io::Read;
-use std::net::{IpAddr, ToSocketAddrs};
-use std::sync::OnceLock;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// Cap for documents fetched from a user-supplied URL.
@@ -54,10 +56,44 @@ fn content_client() -> &'static Client {
             .timeout(Duration::from_secs(10))
             .connect_timeout(Duration::from_secs(5))
             .redirect(policy)
+            .dns_resolver(Arc::new(PublicOnly))
             .user_agent(USER_AGENT)
             .build()
             .expect("http client")
     })
+}
+
+/// The resolver behind `content_client`: it refuses an answer that holds
+/// any non-public address. [`is_private_host`] checks a host before the
+/// request, but the connection resolves it again, and a hostile DNS server
+/// can answer "public" the first time and "127.0.0.1" the second. Checked
+/// here, the addresses checked are the ones connected to.
+///
+/// The lookup blocks the client's runtime thread, as the up-front check
+/// already blocks the caller; remote images are fetched one at a time.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = (host.as_str(), 0u16).to_socket_addrs()?.collect();
+            let addrs = public_only(addrs)?;
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// `addrs` if every one is public; an error if any is not, or if there are
+/// none.
+fn public_only(addrs: Vec<SocketAddr>) -> std::result::Result<Vec<SocketAddr>, &'static str> {
+    if addrs.is_empty() {
+        return Err("host did not resolve");
+    }
+    if addrs.iter().any(|a| is_private_ip(&a.ip())) {
+        return Err("host resolves to a private address");
+    }
+    Ok(addrs)
 }
 
 /// True if `host` is (or resolves to) a loopback, private, link-local, or
@@ -90,8 +126,17 @@ fn is_private_ip(ip: &IpAddr) -> bool {
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
+                || v4.is_multicast()
+                // "This network" 0.0.0.0/8
+                || v4.octets()[0] == 0
                 // Carrier-grade NAT 100.64.0.0/10
                 || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
+                // IETF protocol assignments 192.0.0.0/24
+                || v4.octets()[..3] == [192, 0, 0]
+                // Benchmarking 198.18.0.0/15
+                || (v4.octets()[0] == 198 && (v4.octets()[1] & 0xfe) == 18)
+                // Reserved 240.0.0.0/4
+                || v4.octets()[0] >= 240
         }
         IpAddr::V6(v6) => {
             v6.is_loopback()
@@ -100,12 +145,30 @@ fn is_private_ip(ip: &IpAddr) -> bool {
                 || (v6.segments()[0] & 0xfe00) == 0xfc00
                 // Link-local fe80::/10
                 || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6.is_multicast()
                 // IPv4-mapped: check the embedded v4
                 || v6
                     .to_ipv4_mapped()
                     .map(|v4| is_private_ip(&IpAddr::V4(v4)))
                     .unwrap_or(false)
+                // NAT64 64:ff9b::/96 and 6to4 2002::/16 reach the IPv4
+                // address they embed: check that one.
+                || embedded_v4(v6).is_some_and(|v4| is_private_ip(&IpAddr::V4(v4)))
         }
+    }
+}
+
+/// The IPv4 address a NAT64 (`64:ff9b::/96`, last 32 bits) or 6to4
+/// (`2002::/16`, bits 16-48) address stands for.
+fn embedded_v4(v6: &std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let o = v6.octets();
+    let s = v6.segments();
+    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        Some(std::net::Ipv4Addr::new(o[12], o[13], o[14], o[15]))
+    } else if s[0] == 0x2002 {
+        Some(std::net::Ipv4Addr::new(o[2], o[3], o[4], o[5]))
+    } else {
+        None
     }
 }
 
@@ -173,6 +236,18 @@ mod tests {
             "[fc00::1]",
             "[fe80::1]",
             "[::ffff:127.0.0.1]",
+            "0.1.2.3",
+            "192.0.0.8",
+            "198.18.0.1",
+            "198.19.255.254",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "[ff02::1]",
+            "[64:ff9b::7f00:1]",    // NAT64 of 127.0.0.1
+            "[64:ff9b::a9fe:a9fe]", // NAT64 of 169.254.169.254
+            "[2002:7f00:1::]",      // 6to4 of 127.0.0.1
+            "[2002:c0a8:101::1]",   // 6to4 of 192.168.1.1
         ] {
             assert!(is_private_host(host), "{host} should be private");
         }
@@ -180,8 +255,47 @@ mod tests {
 
     #[test]
     fn public_ips_pass() {
-        for host in ["1.1.1.1", "93.184.216.34", "[2606:4700::1111]"] {
+        for host in [
+            "1.1.1.1",
+            "93.184.216.34",
+            "198.20.0.1",
+            "[2606:4700::1111]",
+            "[64:ff9b::101:101]", // NAT64 of 1.1.1.1
+            "[2002:101:101::]",   // 6to4 of 1.1.1.1
+        ] {
             assert!(!is_private_host(host), "{host} should be public");
         }
+    }
+
+    #[test]
+    fn the_resolver_refuses_any_private_answer() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let public = vec![a("1.1.1.1:0"), a("[2606:4700::1111]:0")];
+        assert_eq!(public_only(public.clone()), Ok(public));
+        // One private address among public ones is enough to refuse: the
+        // connector may try any of them.
+        assert!(public_only(vec![a("1.1.1.1:0"), a("127.0.0.1:0")]).is_err());
+        assert!(public_only(vec![a("[::ffff:10.0.0.1]:0")]).is_err());
+        assert!(public_only(vec![]).is_err());
+    }
+
+    #[test]
+    fn the_client_itself_will_not_connect_to_a_private_answer() {
+        // Past the up-front check (as after a rebinding answer), the client's
+        // own resolver must still refuse: the error is the resolver's, not a
+        // refused connection to port 9.
+        let err = content_client()
+            .get("http://localhost:9/x.png")
+            .send()
+            .unwrap_err();
+        let chain = format!("{:?}", anyhow::Error::from(err));
+        assert!(chain.contains("private address"), "{chain}");
+    }
+
+    #[test]
+    fn fetching_through_a_name_for_localhost_is_refused() {
+        // `localhost` resolves to loopback: refused before any connection.
+        let err = fetch_untrusted_bytes("http://localhost:9/x.png", 1024).unwrap_err();
+        assert!(err.to_string().contains("private"), "{err:#}");
     }
 }

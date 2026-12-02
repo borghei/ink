@@ -20,6 +20,9 @@
 - **Large SVGs are scaled down to fit instead of cropped.** An SVG over 4096 units on a side was drawn at its natural size, so only its top-left corner showed, and a filter over the whole canvas could take half a minute and gigabytes of memory: a 100000-unit blur took 31 s and 5.2 GB, now 1.4 s and 370 MB.
 - **Search highlights a Greek word ending in a capital sigma.** A query like `ΟΔΟΣ` found its line, but nothing on the line was highlighted, because the highlighter lowercased the final `Σ` to `ς` while the search lowercased it to `σ`.
 
+### Security
+- **Remote images can't be pointed at your network by DNS.** With `--remote-images`, a host was checked for a private address, then resolved again to connect, so a DNS server could answer with a public address for the check and `127.0.0.1` for the connection. The client now refuses any private answer at the connection itself, on every redirect hop. NAT64 and 6to4 addresses are checked against the IPv4 address they carry, and benchmarking, multicast and reserved ranges are refused too.
+
 ## 0.15.0 — 2026-11-08
 
 ### Added
