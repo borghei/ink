@@ -602,3 +602,63 @@ fn display_math_prepass_keeps_line_count_and_skips_code() {
     let indented = "    $$\n    a\n    $$\n";
     assert_eq!(fence(indented), indented);
 }
+
+#[test]
+fn a_stray_dollar_line_never_swallows_a_code_fence() {
+    // `echo $$` must not close the `$$` above the fence: that folded the
+    // fence opener into the math and turned the rest into one code block.
+    let src = "$$\n```bash\necho $$\n```\n\n## After\n\nProse after.\n";
+    let out = render(src);
+    assert!(out.contains("echo $$"), "{out}");
+    assert!(out.contains("After"), "{out}");
+    assert!(!out.contains("```"), "a fence leaked as text: {out}");
+    let fenced = ink_md::parser::display_math::fence(src);
+    assert!(!fenced.contains("```math"), "{fenced}");
+}
+
+#[test]
+fn a_lazy_list_line_ends_the_search_for_a_closing_dollar() {
+    // The unindented `x + y` ends the list item, so a fence opened inside
+    // it would leave the closing one to open a code block of its own.
+    let src = "- item\n  $$\nx + y\n  $$\n\n## Later\n\nMore text.\n";
+    let fenced = ink_md::parser::display_math::fence(src);
+    assert_eq!(fenced, src);
+    let out = render(src);
+    assert!(out.contains("Later") && out.contains("More text."), "{out}");
+}
+
+#[test]
+fn unclosed_dollar_lines_are_scanned_in_linear_time() {
+    // Each `$$a` used to scan to the end of the file: 40,000 of them took
+    // over a minute. The bound is loose for slow CI runners.
+    let src = "$$a\n".repeat(40_000);
+    let start = std::time::Instant::now();
+    let fenced = ink_md::parser::display_math::fence(&src);
+    assert_eq!(fenced, src);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn a_stacked_formula_too_wide_for_the_view_falls_back_to_one_line() {
+    // Wrapping each row of a 2-D fraction on its own interleaved pieces of
+    // the numerator, the bar and the denominator.
+    let out = render_with("$$\nx = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n$$\n", |a| {
+        a.width = ink_md::Width::Columns(20)
+    });
+    assert!(!out.contains('─'), "a cut fraction bar: {out}");
+    assert!(out.contains("x = "), "{out}");
+    for line in out.lines() {
+        assert!(line.width() <= 20, "{line:?}");
+    }
+}
+
+#[test]
+fn bold_letters_keep_their_scripts() {
+    let out = render("$$\n\\mathbf{v}_{\\mathbf{1}} + \\nabla_{\\boldsymbol{x}}\n$$\n");
+    assert!(out.contains('₁') && out.contains('ₓ'), "{out}");
+    assert!(!out.contains('_'), "fell back to `_x`: {out}");
+}

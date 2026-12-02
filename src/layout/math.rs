@@ -60,6 +60,22 @@ pub fn render_display(src: &str, ascii: bool) -> Vec<String> {
         .collect()
 }
 
+/// [`render_display`] without the two-dimensional forms: fractions as
+/// `a/b`, roots as `√(…)`, limits as scripts. Rows still come from
+/// environments and `\\`, so each can be wrapped on its own.
+pub fn render_display_flat(src: &str, ascii: bool) -> Vec<String> {
+    if ascii {
+        return clean(src);
+    }
+    let mut r = Renderer::new(false);
+    r.flat = true;
+    r.top(src)
+        .rows
+        .into_iter()
+        .map(|r| r.trim_end().to_string())
+        .collect()
+}
+
 /// The source for ASCII mode: `\left`/`\right`, sizing and spacing commands
 /// removed, whitespace collapsed, one entry per non-blank source line.
 pub fn clean(src: &str) -> Vec<String> {
@@ -228,6 +244,9 @@ struct Renderer {
     /// Set when a recursive entry passed [`MAX_DEPTH`]: every level then
     /// returns at once and [`Renderer::top`] shows the source instead.
     capped: Cell<bool>,
+    /// Display math kept on one line per row (no stacked fractions, radicals
+    /// or limits): the fallback when the 2-D form is too wide to show.
+    flat: bool,
 }
 
 /// The deepest nesting of `{…}`, `\sqrt[…]` and `\begin…\end` in `src`, in
@@ -371,7 +390,13 @@ impl Renderer {
         Renderer {
             inline: Cell::new(inline),
             capped: Cell::new(false),
+            flat: false,
         }
+    }
+
+    /// Whether fractions, radicals and limits are drawn in two dimensions.
+    fn stacked(&self) -> bool {
+        !self.inline.get() && !self.flat
     }
 
     /// Run `f` with one-line layout: no stacked fractions or limits.
@@ -465,7 +490,12 @@ impl Renderer {
                 '^' | '_' => {
                     cur.i += 1;
                     let arg = self.linear(|| self.arg(cur, depth)).flatten();
-                    let arg: String = arg.chars().filter(|c| !c.is_whitespace()).collect();
+                    // Scripts have no bold forms: `\mathbf{v}_{\mathbf{1}}` → `𝐯₁`.
+                    let arg: String = arg
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .map(unbold)
+                        .collect();
                     out.push_str(&script(&arg, c == '^'));
                 }
                 '\\' => {
@@ -552,7 +582,7 @@ impl Renderer {
                 }
             }
             n if is_dropped(n) => {}
-            "frac" | "dfrac" | "cfrac" if !self.inline.get() => {
+            "frac" | "dfrac" | "cfrac" if self.stacked() => {
                 let a = self.arg(cur, depth);
                 let b = self.arg(cur, depth);
                 out.append(fraction(a, b));
@@ -562,7 +592,7 @@ impl Renderer {
                 let b = self.linear(|| self.arg(cur, depth)).flatten();
                 out.push_str(&format!("{}/{}", operand(&a), operand(&b)));
             }
-            "binom" | "dbinom" if !self.inline.get() => {
+            "binom" | "dbinom" if self.stacked() => {
                 let n = self.arg(cur, depth);
                 let k = self.arg(cur, depth);
                 out.append(binomial(n, k));
@@ -574,7 +604,7 @@ impl Renderer {
             }
             "underbrace" | "overbrace" => {
                 let under = name == "underbrace";
-                if self.inline.get() {
+                if !self.stacked() {
                     let a = self.arg(cur, depth).flatten();
                     let label = self.label(cur, depth, if under { '_' } else { '^' });
                     let label = label.map(|l| script(&l, !under)).unwrap_or_default();
@@ -602,7 +632,7 @@ impl Renderer {
                 } else {
                     String::new()
                 };
-                if !self.inline.get() {
+                if self.stacked() {
                     let x = self.arg(cur, depth);
                     // A single token reads fine as `√x`; anything longer
                     // gets a drawn radical with a bar over it.
@@ -736,7 +766,7 @@ impl Renderer {
     /// stacked below and above it. `None` (cursor untouched) inline, for
     /// other commands, with `\nolimits`, or when there are no limits.
     fn limits(&self, cur: &mut Cursor, depth: usize, name: &str, op: &str) -> Option<Block> {
-        if self.inline.get() || !takes_limits(name) {
+        if !self.stacked() || !takes_limits(name) {
             return None;
         }
         let start = cur.i;
@@ -1153,6 +1183,19 @@ fn bold(c: char) -> Option<char> {
         _ => return None,
     };
     char::from_u32(start + (c as u32 - first as u32))
+}
+
+/// The plain letter or digit for a mathematical bold one ([`bold`]'s
+/// inverse); anything else unchanged.
+fn unbold(c: char) -> char {
+    let u = c as u32;
+    let (start, first) = match u {
+        0x1D400..=0x1D419 => (0x1D400, 'A'),
+        0x1D41A..=0x1D433 => (0x1D41A, 'a'),
+        0x1D7CE..=0x1D7D7 => (0x1D7CE, '0'),
+        _ => return c,
+    };
+    char::from_u32(first as u32 + (u - start)).unwrap_or(c)
 }
 
 /// Everything up to the `\end{…}` that closes the environment just opened

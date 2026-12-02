@@ -12,6 +12,8 @@ pub fn fence(source: &str) -> String {
     let mut out = String::with_capacity(source.len() + 64);
     // Open code fence: (char, run length).
     let mut code: Option<(char, usize)> = None;
+    // Per opening indent (0..=3): a `$$` before this line has no close.
+    let mut no_close = [0usize; 4];
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];
@@ -26,10 +28,21 @@ pub fn fence(source: &str) -> String {
         } else if indent <= 3 {
             if let Some(f) = code_fence_open(rest) {
                 code = Some(f);
-            } else if let Some(n) = math_block_len(&lines[i..], rest) {
-                write_block(&mut out, &lines[i..i + n], &body[..indent]);
-                i += n;
-                continue;
+            } else if i >= no_close[indent] {
+                match math_block_len(&lines[i..], rest, indent) {
+                    Ok(n) => {
+                        write_block(&mut out, &lines[i..i + n], &body[..indent]);
+                        i += n;
+                        continue;
+                    }
+                    // Nothing before `i + stop` closes a `$$` opened at this
+                    // indent or deeper: skip them unscanned (keeps it linear).
+                    Err(stop) => {
+                        for d in &mut no_close[indent..] {
+                            *d = (*d).max(i + stop);
+                        }
+                    }
+                }
             }
         }
         out.push_str(line);
@@ -48,21 +61,27 @@ fn code_fence_open(rest: &str) -> Option<(char, usize)> {
 /// Lines in the `$$` block starting at `lines[0]` (whose text after the
 /// indent is `rest`), or None if it is not a closed multi-line block. A blank
 /// line ends the search, as it would end the paragraph.
-fn math_block_len(lines: &[&str], rest: &str) -> Option<usize> {
-    let after = rest.strip_prefix("$$")?;
+fn math_block_len(lines: &[&str], rest: &str, indent: usize) -> Result<usize, usize> {
+    let Some(after) = rest.strip_prefix("$$") else {
+        return Err(0);
+    };
     if after.contains("$$") {
-        return None; // single-line `$$…$$`: inline math handles it
+        return Err(0); // single-line `$$…$$`: inline math handles it
     }
     for (k, l) in lines.iter().enumerate().skip(1) {
         let t = l.trim_end();
-        if t.is_empty() {
-            return None;
+        // A blank line ends the paragraph; a line the fence could not hold
+        // (less indented than the `$$`, so it would end the list item the
+        // fence is in, or a code fence of its own) ends the search.
+        let lead = t.len() - t.trim_start_matches(' ').len();
+        if t.is_empty() || lead < indent || code_fence_open(&t[lead..]).is_some() {
+            return Err(k);
         }
         if t.ends_with("$$") {
-            return Some(k + 1);
+            return Ok(k + 1);
         }
     }
-    None
+    Err(lines.len())
 }
 
 fn write_block(out: &mut String, block: &[&str], indent: &str) {
