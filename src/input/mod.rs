@@ -387,7 +387,7 @@ pub fn next_event(timeout: std::time::Duration) -> std::io::Result<Option<Event>
 pub fn poll_action(timeout: std::time::Duration, mode: InputMode) -> Option<Action> {
     let queued = PENDING.lock().ok().and_then(|mut p| p.pop_front());
     if let Some(event) = queued {
-        return Some(map_event(event, mode));
+        return (!is_bare_move(&event)).then(|| map_event(event, mode));
     }
     if event::poll(timeout).ok()? {
         let event = event::read().ok()?;
@@ -396,10 +396,21 @@ pub fn poll_action(timeout: std::time::Duration, mode: InputMode) -> Option<Acti
                 return None;
             }
         }
+        // The pointer moving with no button held means nothing to the
+        // reader. As an action it would cost a redraw per move and close
+        // the link hints under a hand that only nudged the mouse.
+        if is_bare_move(&event) {
+            return None;
+        }
         Some(map_event(event, mode))
     } else {
         None
     }
+}
+
+/// A mouse move with no button held (a drag is `MouseEventKind::Drag`).
+fn is_bare_move(event: &Event) -> bool {
+    matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved)
 }
 
 fn map_event(event: Event, mode: InputMode) -> Action {

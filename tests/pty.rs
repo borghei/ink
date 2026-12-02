@@ -735,6 +735,36 @@ fn a_drag_across_a_link_selects_and_copies_instead_of_following() {
     assert!(!contains(&after, b"ARRIVED"), "the drag followed the link");
 }
 
+/// Moving the pointer (no button held) while the link hints are up leaves
+/// them up: the hint letter typed next still follows its link.
+#[test]
+fn a_mouse_move_does_not_close_the_link_hints() {
+    let doc = long_doc_with_anchor_link();
+    let config = osc52_only_config();
+    let marks = Marks::default();
+    let args = reader_args(doc.path());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut moves = Vec::new();
+    for col in 40..46 {
+        moves.extend(mouse(35, col, 10, true));
+    }
+    let s = run_in_pty(
+        &args,
+        &[("XDG_CONFIG_HOME", config.path().to_str().unwrap())],
+        type_steps(
+            vec![b"f".to_vec(), moves, b"a".to_vec()],
+            Marks::clone(&marks),
+        ),
+    );
+    assert!(contains(&s.output, b"\x1b[?1049l"), "reader did not exit");
+    let at = *marks.borrow().first().expect("f not sent");
+    assert!(!contains(&s.output[..at], b"ARRIVED"));
+    assert!(
+        contains(&s.output[at..], b"ARRIVED"),
+        "the hint letter after a mouse move did not follow the link"
+    );
+}
+
 #[test]
 fn a_click_off_any_link_does_nothing() {
     let mut click = mouse(0, 6, 2, true);

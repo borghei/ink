@@ -664,7 +664,14 @@ impl<'g> Reader<'g> {
         view: View,
     ) -> Result<Option<AppExit>> {
         // Any recognized action changes state → redraw on the next iteration.
-        self.dirty = true;
+        // An unbound key changes nothing, except that it closes the hints.
+        let closes_hints = matches!(
+            self.overlays.open,
+            Overlay::LinkHints { .. } | Overlay::CodeHints(_)
+        );
+        if action != Action::None || closes_hints {
+            self.dirty = true;
+        }
 
         // The wheel scrolls what is under the pointer: the sidebar, or
         // (as an ordinary scroll) the document. With a popup open it goes to
