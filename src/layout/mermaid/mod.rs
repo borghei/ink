@@ -298,7 +298,7 @@ fn render_diagram(
         "pie" => render_pie(&legacy(), theme, chart_width, margin),
         "gantt" => {
             let (title, rows) =
-                gantt::render(src.title.clone(), &src.body, width.saturating_sub(4));
+                gantt::render(src.title.clone(), &src.body, text_width.saturating_sub(4));
             framed(&title, &rows, &[], theme, width, margin)
         }
         "gitGraph" => {

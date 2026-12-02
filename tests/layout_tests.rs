@@ -697,3 +697,13 @@ fn a_long_subgraph_legend_does_not_widen_a_diagram_that_fits() {
         assert!(line.width() <= 160, "{line}");
     }
 }
+
+#[test]
+fn a_gantt_chart_stays_in_the_text_column() {
+    // A gantt's time axis stretches to the width it is given, so offered
+    // the window it always took the window: give it the text column only.
+    let body = std::fs::read_to_string("tests/fixtures/mermaid/gantt-basic.mmd").unwrap();
+    let out = layout_wide(&format!("```mermaid\n{body}```\n"), true);
+    let frame = out.iter().find(|l| l.contains('╭')).unwrap();
+    assert_eq!(indent(frame), 40, "{frame}");
+}
