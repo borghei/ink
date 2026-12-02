@@ -19,6 +19,8 @@ rustPlatform.buildRustPackage {
     fileset = lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
+      # Compiled in: the reader's "what's new" notice reads it.
+      ../CHANGELOG.md
       ../LICENSE
       ../src
       ../tests
