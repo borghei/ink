@@ -165,8 +165,11 @@ fn is_private_ip(ip: &IpAddr) -> bool {
                 || v6.is_unspecified()
                 // Unique-local fc00::/7
                 || (v6.segments()[0] & 0xfe00) == 0xfc00
-                // Link-local fe80::/10
+                // Link-local fe80::/10, and the retired site-local fec0::/10
                 || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || (v6.segments()[0] & 0xffc0) == 0xfec0
+                // Local-use NAT64 64:ff9b:1::/48 (RFC 8215): a site's own
+                || v6.segments()[..3] == [0x64, 0xff9b, 1]
                 || v6.is_multicast()
                 // IPv4-mapped: check the embedded v4
                 || v6
@@ -180,12 +183,13 @@ fn is_private_ip(ip: &IpAddr) -> bool {
     }
 }
 
-/// The IPv4 address a NAT64 (`64:ff9b::/96`, last 32 bits) or 6to4
-/// (`2002::/16`, bits 16-48) address stands for.
+/// The IPv4 address a NAT64 (`64:ff9b::/96`, last 32 bits), 6to4
+/// (`2002::/16`, bits 16-48) or IPv4-compatible (`::a.b.c.d`) address
+/// stands for.
 fn embedded_v4(v6: &std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
     let o = v6.octets();
     let s = v6.segments();
-    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || (s[..6] == [0; 6] && s[6] != 0) {
         Some(std::net::Ipv4Addr::new(o[12], o[13], o[14], o[15]))
     } else if s[0] == 0x2002 {
         Some(std::net::Ipv4Addr::new(o[2], o[3], o[4], o[5]))
@@ -270,6 +274,9 @@ mod tests {
             "[64:ff9b::a9fe:a9fe]", // NAT64 of 169.254.169.254
             "[2002:7f00:1::]",      // 6to4 of 127.0.0.1
             "[2002:c0a8:101::1]",   // 6to4 of 192.168.1.1
+            "[::7f00:1]",           // IPv4-compatible 127.0.0.1
+            "[fec0::1]",            // site-local
+            "[64:ff9b:1::a00:1]",   // local-use NAT64
         ] {
             assert!(is_private_host(host), "{host} should be private");
         }
@@ -284,6 +291,7 @@ mod tests {
             "[2606:4700::1111]",
             "[64:ff9b::101:101]", // NAT64 of 1.1.1.1
             "[2002:101:101::]",   // 6to4 of 1.1.1.1
+            "[::101:101]",        // IPv4-compatible 1.1.1.1
         ] {
             assert!(!is_private_host(host), "{host} should be public");
         }
