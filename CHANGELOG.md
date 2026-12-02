@@ -10,6 +10,8 @@
 
 ### Fixed
 - **Multi-line `$$ … $$` blocks whose lines start with `+`, `-` or `*` render as math.** Such lines were read as list items, so the formula broke into a bullet list and `\!` lost its backslash. A `$$` block spanning several lines is now treated as a block, as GitHub does; inside code blocks it is left alone.
+- **Link hints say when a link has no letter.** Only `a` to `z` can label a link, so when more than 26 different links and footnotes were on screen, `f` silently left the rest out while a click still followed them. `f` now tells you how many have no letter, and you can click them or scroll so fewer are in view.
+
 
 ## 0.15.0 — 2026-11-08
 
