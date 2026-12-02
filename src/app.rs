@@ -1165,10 +1165,12 @@ impl<'g> Reader<'g> {
                 let len = tab.styled_lines.len();
                 let offset = tab.scroll_offset.min(len);
                 let end = (offset + viewport_height as usize).min(len);
-                let (mut hints, unlabeled) = collect_link_hints(&tab.styled_lines[offset..end]);
-                add_footnote_hints(&mut hints, &tab.styled_lines[offset..end], &tab.footnotes);
-                // A click follows any link on screen; a letter can only
-                // reach 26 of them. Say so, and point at the way out.
+                let (mut hints, links_left) = collect_link_hints(&tab.styled_lines[offset..end]);
+                let notes_left =
+                    add_footnote_hints(&mut hints, &tab.styled_lines[offset..end], &tab.footnotes);
+                // A click follows any link or footnote on screen; a letter
+                // can only reach 26 of them. Say so, and point at the way out.
+                let unlabeled = links_left + notes_left;
                 if unlabeled > 0 {
                     let msg = if unlabeled == 1 {
                         "1 more link on screen has no letter; scroll or click it".to_string()
@@ -2335,26 +2337,31 @@ fn note_text(note: &crate::layout::FootnoteSpec) -> String {
 }
 
 /// Label the footnote references on screen after the links, one hint per
-/// note, with the start of the note as its caption.
+/// note, with the start of the note as its caption. Returns how many notes
+/// were left without a letter, as [`collect_link_hints`] does for links.
 fn add_footnote_hints(
     hints: &mut Vec<LinkHint>,
     lines: &[crate::layout::StyledLine],
     notes: &[crate::layout::FootnoteSpec],
-) {
+) -> usize {
     let mut label = hints.last().map_or(b'a', |h| h.label as u8 + 1);
+    let mut unlabeled: Vec<&str> = Vec::new();
     for span in lines.iter().flat_map(|l| &l.spans) {
         let Some(name) = span.style.footnote.as_deref() else {
             continue;
         };
-        if label > b'z' {
-            break;
-        }
         if hints.iter().any(|h| h.footnote.as_deref() == Some(name)) {
             continue;
         }
         let Some(note) = notes.iter().find(|n| n.name == name) else {
             continue;
         };
+        if label > b'z' {
+            if !unlabeled.contains(&name) {
+                unlabeled.push(name);
+            }
+            continue;
+        }
         let text = note_text(note);
         let caption = text.split_whitespace().collect::<Vec<_>>().join(" ");
         hints.push(LinkHint {
@@ -2365,6 +2372,7 @@ fn add_footnote_hints(
         });
         label += 1;
     }
+    unlabeled.len()
 }
 
 /// Scroll to heading `i` of the TOC, framed the way `n`/`N` frame a heading,
@@ -3153,6 +3161,36 @@ mod link_hint_tests {
         // Issue #65: the other four are clickable but have no letter, and
         // the overlay must be able to say so.
         assert_eq!(unlabeled, 4);
+    }
+
+    #[test]
+    fn footnotes_past_z_are_counted_once_per_note() {
+        let mut lines: Vec<StyledLine> = (0..25)
+            .map(|i| line(vec![link("x", &format!("https://e.com/{i}"), false)]))
+            .collect();
+        let note_ref = |name: &str| StyledSpan {
+            text: "[1]".to_string(),
+            style: SpanStyle {
+                footnote: Some(name.to_string()),
+                ..Default::default()
+            },
+        };
+        // `n1` takes `z`; `n2` is shown twice and `n3` once, both past it.
+        for name in ["n1", "n2", "n2", "n3"] {
+            lines.push(line(vec![note_ref(name)]));
+        }
+        let notes: Vec<crate::layout::FootnoteSpec> = ["n1", "n2", "n3"]
+            .iter()
+            .map(|n| crate::layout::FootnoteSpec {
+                name: n.to_string(),
+                lines: vec![line(vec![text("a note")])],
+            })
+            .collect();
+        let (mut hints, links_left) = collect_link_hints(&lines);
+        let notes_left = add_footnote_hints(&mut hints, &lines, &notes);
+        assert_eq!(links_left, 0);
+        assert_eq!(hints.last().map(|h| h.label), Some('z'));
+        assert_eq!(notes_left, 2);
     }
 
     #[test]
