@@ -79,18 +79,22 @@ pub struct SpanStyle {
 /// Merge adjacent spans that share a style into one, so a run of same-styled
 /// words stays a contiguous string (keeps `--plain` output greppable and cuts
 /// redundant escape sequences).
+///
+/// Merged in place, then trimmed to size: a document's lines are kept for as
+/// long as it is open, and the room left over from merging was most of what
+/// they held.
 fn coalesce_line(line: &mut StyledLine) {
-    let mut merged: Vec<StyledSpan> = Vec::with_capacity(line.spans.len());
-    for span in line.spans.drain(..) {
-        if let Some(last) = merged.last_mut() {
-            if last.style == span.style {
-                last.text.push_str(&span.text);
-                continue;
-            }
+    line.spans.dedup_by(|span, last| {
+        let same = last.style == span.style;
+        if same {
+            last.text.push_str(&span.text);
         }
-        merged.push(span);
+        same
+    });
+    line.spans.shrink_to_fit();
+    for span in &mut line.spans {
+        span.text.shrink_to_fit();
     }
-    line.spans = merged;
 }
 
 /// A heading recorded during layout, with the exact display-line index where
@@ -2224,6 +2228,22 @@ fn split_by_width(s: &str, width: usize) -> Vec<String> {
     out
 }
 
+/// Append `text` in `style` to `line`: onto its last span when that has the
+/// same style, so a run of words is one string from the start rather than a
+/// span per word merged afterwards.
+fn push_styled(line: &mut StyledLine, text: &str, style: &SpanStyle) {
+    if let Some(last) = line.spans.last_mut() {
+        if last.style == *style {
+            last.text.push_str(text);
+            return;
+        }
+    }
+    line.spans.push(StyledSpan {
+        text: text.to_string(),
+        style: style.clone(),
+    });
+}
+
 fn wrap_spans(
     spans: Vec<StyledSpan>,
     max_width: usize,
@@ -2314,10 +2334,7 @@ fn wrap_spans(
                     // preserved across span boundaries — e.g. "word **bold**" must
                     // not collapse to "wordbold".
                     if col > 0 && col < effective_width {
-                        current.push(StyledSpan {
-                            text: " ".to_string(),
-                            style: span.style.clone(),
-                        });
+                        push_styled(&mut current, " ", &span.style);
                         col += 1;
                     }
                     continue;
@@ -2335,12 +2352,8 @@ fn wrap_spans(
                             lines.push(std::mem::replace(&mut current, new_prefixed_line()));
                             col = 0;
                         }
-                        let cw = chunk.width();
-                        current.push(StyledSpan {
-                            text: chunk,
-                            style: span.style.clone(),
-                        });
-                        col += cw;
+                        push_styled(&mut current, &chunk, &span.style);
+                        col += chunk.width();
                     }
                     after_break = false;
                     continue;
@@ -2355,17 +2368,11 @@ fn wrap_spans(
                 }
 
                 if col > 0 && need_space {
-                    current.push(StyledSpan {
-                        text: " ".to_string(),
-                        style: span.style.clone(),
-                    });
+                    push_styled(&mut current, " ", &span.style);
                     col += 1;
                 }
 
-                current.push(StyledSpan {
-                    text: word.to_string(),
-                    style: span.style.clone(),
-                });
+                push_styled(&mut current, word, &span.style);
                 col += w;
                 if w > 0 {
                     after_break = false;
