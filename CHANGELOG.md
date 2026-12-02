@@ -23,6 +23,9 @@
 ### Security
 - **Remote images can't be pointed at your network by DNS.** With `--remote-images`, a host was checked for a private address, then resolved again to connect, so a DNS server could answer with a public address for the check and `127.0.0.1` for the connection. The client now refuses any private answer at the connection itself, on every redirect hop. NAT64 and 6to4 addresses are checked against the IPv4 address they carry, and benchmarking, multicast and reserved ranges are refused too.
 
+### Docs
+- **The website has a changelog page.** [borghei.github.io/ink/changelog.html](https://borghei.github.io/ink/changelog.html) lists every release, newest first, with a link to each one's GitHub release and its downloads. Every version has its own anchor (`#v0.16.0`), which is where the "what's new" notice points. The page is built from this file each time the site deploys, so it never falls behind.
+
 ## 0.15.0 — 2026-11-08
 
 ### Added
