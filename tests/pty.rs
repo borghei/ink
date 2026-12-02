@@ -774,6 +774,25 @@ fn the_link_hint_overlay_lists_a_link_inside_a_table() {
     );
 }
 
+// Issue #65: a click follows any link on screen, but only 26 letters exist,
+// so the 27th distinct link on a tall screen was silently left out of `f`.
+// The reader now says how many have no letter.
+#[test]
+fn the_link_hint_overlay_says_when_links_are_left_without_a_letter() {
+    let mut body = String::new();
+    for i in 0..40 {
+        body.push_str(&format!("- [item {i}](https://e.com/{i})\n"));
+    }
+    let doc = md_file(&body);
+    let (out, m) = run_steps(&[], &[doc.path()], &[], keys(&[b"f"]));
+    let after = String::from_utf8_lossy(&out[m[0]..]);
+    assert!(after.contains("Follow link"), "no hint overlay: {after}");
+    assert!(
+        after.contains("has no letter"),
+        "nothing said about the unlabeled links: {after}"
+    );
+}
+
 /// Index of the first `needle` at or after `from`.
 fn find_from(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     hay.get(from..)?

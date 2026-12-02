@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Link hints say when a link has no letter.** Only `a` to `z` can label a link, so when more than 26 different links were on screen, `f` silently left the rest out while a click still followed them. `f` now tells you how many on-screen links have no letter, and you can click them or scroll so fewer are in view.
+
 ## 0.15.0 — 2026-11-08
 
 ### Added

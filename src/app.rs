@@ -1165,8 +1165,20 @@ impl<'g> Reader<'g> {
                 let len = tab.styled_lines.len();
                 let offset = tab.scroll_offset.min(len);
                 let end = (offset + viewport_height as usize).min(len);
-                let mut hints = collect_link_hints(&tab.styled_lines[offset..end]);
+                let (mut hints, unlabeled) = collect_link_hints(&tab.styled_lines[offset..end]);
                 add_footnote_hints(&mut hints, &tab.styled_lines[offset..end], &tab.footnotes);
+                // A click follows any link on screen; a letter can only
+                // reach 26 of them. Say so, and point at the way out.
+                if unlabeled > 0 {
+                    let msg = if unlabeled == 1 {
+                        "1 more link on screen has no letter; scroll or click it".to_string()
+                    } else {
+                        format!(
+                            "{unlabeled} more links on screen have no letter; scroll or click them"
+                        )
+                    };
+                    self.flash = Some((msg, Instant::now()));
+                }
                 // Each `f` starts out following links, whatever the last
                 // one switched to with `Y`.
                 if !hints.is_empty() {
@@ -2424,12 +2436,19 @@ fn is_local_file(input: &str) -> bool {
 ///
 /// Each hint carries the link's caption: the text of its consecutive spans,
 /// continued across a line wrap when the next line opens with the same link.
-fn collect_link_hints(lines: &[crate::layout::StyledLine]) -> Vec<LinkHint> {
+///
+/// Only the letters `a`..`z` can label a link, so a screen with more
+/// distinct links than that has some left over. The second value counts
+/// them, so the reader can be told instead of finding a link they can click
+/// but not select.
+fn collect_link_hints(lines: &[crate::layout::StyledLine]) -> (Vec<LinkHint>, usize) {
     let mut hints: Vec<LinkHint> = Vec::new();
     let mut labels = b'a';
+    // Distinct destinations that found no letter.
+    let mut unlabeled: Vec<&str> = Vec::new();
     // The hint whose link ran to the end of the previous line, if any.
     let mut open_at_eol: Option<usize> = None;
-    'lines: for line in lines {
+    for line in lines {
         let carried = open_at_eol.take();
         // The hint the current run of link spans feeds, and its URL.
         let mut current: Option<(usize, &str)> = None;
@@ -2461,7 +2480,11 @@ fn collect_link_hints(lines: &[crate::layout::StyledLine]) -> Vec<LinkHint> {
                 // Already labeled; this repeat contributes no caption.
                 current = None;
             } else if labels > b'z' {
-                break 'lines;
+                // Out of letters: keep reading, only to count what is left.
+                if !unlabeled.contains(&url) {
+                    unlabeled.push(url);
+                }
+                current = None;
             } else {
                 hints.push(LinkHint {
                     label: labels as char,
@@ -2480,7 +2503,7 @@ fn collect_link_hints(lines: &[crate::layout::StyledLine]) -> Vec<LinkHint> {
     for hint in &mut hints {
         hint.caption = link_caption(&hint.caption, &hint.url);
     }
-    hints
+    (hints, unlabeled.len())
 }
 
 /// Collapse whitespace in a raw link caption, and drop it when it only
@@ -3032,7 +3055,7 @@ mod link_hint_tests {
             link("ink docs", "https://example.com/docs", false),
             text(" for more."),
         ])];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(
             rows(&hints),
             vec![('a', "ink docs", "https://example.com/docs")]
@@ -3046,7 +3069,7 @@ mod link_hint_tests {
             link("bold", "https://e.com", true),
             link(" part", "https://e.com", false),
         ])];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(rows(&hints), vec![('a', "the bold part", "https://e.com")]);
     }
 
@@ -3063,7 +3086,7 @@ mod link_hint_tests {
                 text(" and more"),
             ]),
         ];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(rows(&hints), vec![('a', "ink docs", "https://e.com/docs")]);
     }
 
@@ -3073,7 +3096,7 @@ mod link_hint_tests {
             line(vec![link("first", "https://e.com", false)]),
             line(vec![text("x "), link("again", "https://e.com", false)]),
         ];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(rows(&hints), vec![('a', "first", "https://e.com")]);
     }
 
@@ -3084,7 +3107,7 @@ mod link_hint_tests {
             text(" "),
             link("b", "https://e.com", false),
         ])];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(rows(&hints), vec![('a', "a", "https://e.com")]);
     }
 
@@ -3095,7 +3118,7 @@ mod link_hint_tests {
             text(" and "),
             link("me@x.y", "mailto:me@x.y", false),
         ])];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(
             rows(&hints),
             vec![('a', "", "https://x.y"), ('b', "", "mailto:me@x.y")]
@@ -3112,7 +3135,7 @@ mod link_hint_tests {
             ]),
             line(vec![link("uno", "https://a", false)]),
         ];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(
             rows(&hints),
             vec![('a', "one", "https://a"), ('b', "two", "https://b")]
@@ -3124,9 +3147,32 @@ mod link_hint_tests {
         let lines: Vec<StyledLine> = (0..30)
             .map(|i| line(vec![link("x", &format!("https://e.com/{i}"), false)]))
             .collect();
-        let hints = collect_link_hints(&lines);
+        let (hints, unlabeled) = collect_link_hints(&lines);
         assert_eq!(hints.len(), 26);
         assert_eq!(hints.last().map(|h| h.label), Some('z'));
+        // Issue #65: the other four are clickable but have no letter, and
+        // the overlay must be able to say so.
+        assert_eq!(unlabeled, 4);
+    }
+
+    #[test]
+    fn links_past_z_are_counted_once_per_destination() {
+        let mut lines: Vec<StyledLine> = (0..26)
+            .map(|i| line(vec![link("x", &format!("https://e.com/{i}"), false)]))
+            .collect();
+        // Two links past `z`, one of them shown twice, and a repeat of a
+        // labeled one, which needs no letter of its own.
+        for url in [
+            "https://e.com/a",
+            "https://e.com/b",
+            "https://e.com/a",
+            "https://e.com/3",
+        ] {
+            lines.push(line(vec![link("y", url, false)]));
+        }
+        let (hints, unlabeled) = collect_link_hints(&lines);
+        assert_eq!(hints.len(), 26);
+        assert_eq!(unlabeled, 2);
     }
 
     #[test]
@@ -3147,7 +3193,7 @@ mod link_hint_tests {
             None,
         )
         .lines;
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(
             rows(&hints),
             vec![
