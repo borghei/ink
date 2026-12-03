@@ -762,7 +762,7 @@ impl<'g> Reader<'g> {
                 Action::MouseDown(col, row) if self.bar_rect.contains(Position::new(col, row)) => {
                     if let Some((notice, _)) = self.notice.take() {
                         if let Some(url) = web_target(&notice.url) {
-                            let _ = open::that_detached(&url);
+                            open_external(&url);
                         }
                     }
                     return Ok(None);
@@ -2712,6 +2712,24 @@ fn link_caption(raw: &str, url: &str) -> String {
 
 /// Act on a chosen link — the one path for link-hint mode and `Enter`.
 ///
+/// Hands a web or mail URL to the OS. With `INK_OPEN_LOG` set, the URL is
+/// appended to that file instead, so tests that follow links never start a
+/// browser on the machine running them.
+fn open_external(url: &str) {
+    if let Some(log) = std::env::var_os("INK_OPEN_LOG") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+        {
+            let _ = writeln!(f, "{url}");
+        }
+        return;
+    }
+    let _ = open::that_detached(url);
+}
+
 /// Web/mail URLs open in the default handler. A local `.md` link replaces the
 /// tab in place (any readable path, same trust model as images); a `#frag`
 /// suffix then scrolls to that heading, and a bare `#frag` scrolls the
@@ -2732,7 +2750,7 @@ fn open_link(
 ) -> Option<String> {
     // Web / mail: hand off to the OS.
     if let Some(safe) = web_target(url) {
-        let _ = open::that_detached(&safe);
+        open_external(&safe);
         return None;
     }
     if !is_followable_local(url) {
