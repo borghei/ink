@@ -302,10 +302,10 @@ pub fn run() -> Result<()> {
     theme::caps::set_tui_level(theme::caps::color_enabled(cli.color, true));
 
     let (theme, theme_origin) = theme_choice(&cli.theme, &user_config);
-    // `auto` asks the terminal for its background colour (OSC 11) once, now,
-    // before anything owns the screen. Only with a terminal on both ends:
-    // the reply arrives on stdin, and a pipe would never answer.
-    if theme == "auto" && uses_background(&cli, color) {
+    // `auto` and `github` ask the terminal for its background colour (OSC 11)
+    // once, now, before anything owns the screen. Only with a terminal on both
+    // ends: the reply arrives on stdin, and a pipe would never answer.
+    if theme::follows_background(&theme) && uses_background(&cli, color) {
         theme::detect::init_background(stdout_tty && std::io::stdin().is_terminal());
     }
 
@@ -467,6 +467,7 @@ pub fn run() -> Result<()> {
             .and_then(|b| b.browser_loop)
             .unwrap_or(false);
 
+        let mut notice_due = true;
         loop {
             let Some(selected) = browser::browse(&dir, &args.theme, args.mouse_capture)? else {
                 break;
@@ -479,7 +480,10 @@ pub fn run() -> Result<()> {
                 write_stdout(&rendered);
                 break;
             }
-            match app::run(source, file_args)? {
+            let notice = std::mem::take(&mut notice_due)
+                .then(|| update_notice(&file_args, &user_config))
+                .flatten();
+            match app::run_with_notice(source, file_args, notice)? {
                 app::AppExit::Quit => {
                     if browser_loop {
                         continue;
@@ -508,9 +512,22 @@ pub fn run() -> Result<()> {
 
     let source = read_input(&args)?;
 
-    app::run(source, args)?;
+    let notice = update_notice(&args, &user_config);
+    app::run_with_notice(source, args, notice)?;
 
     Ok(())
+}
+
+/// The "what's new" line for a reader about to start, if one is due: not in
+/// a slide show (it would sit under a talk), and not with
+/// `[behavior] update_notice = false`. Records the running version.
+fn update_notice(args: &Args, config: &Option<config::Config>) -> Option<crate::whats_new::Notice> {
+    let enabled = config
+        .as_ref()
+        .and_then(|c| c.behavior.as_ref())
+        .and_then(|b| b.update_notice)
+        .unwrap_or(true);
+    crate::whats_new::take(enabled && !args.slides)
 }
 
 /// Print rendered plain output, paging it through `$PAGER` (or `less -R`) when
@@ -623,10 +640,11 @@ pub enum ThemeOrigin {
     Auto,
 }
 
-/// Will this run draw with the `auto` theme's colours? Only then is the
-/// terminal worth asking for its background: `ink doctor` reports it, the
-/// reader and `--plain` draw with it when colour is on. `--list-themes` and
-/// the other subcommands never look at it.
+/// Will this run draw with the colours of a theme that follows the background
+/// (`auto`, `github`)? Only then is the terminal worth asking for its
+/// background: `ink doctor` reports it, the reader and `--plain` draw with it
+/// when colour is on. `--list-themes` and the other subcommands never look at
+/// it.
 fn uses_background(cli: &Cli, plain_color: bool) -> bool {
     match cli.command {
         Some(Commands::Doctor { .. }) => true,
@@ -718,7 +736,8 @@ fn config_init(force: bool) -> Result<()> {
 pub(crate) const STARTER_CONFIG: &str = r#"# ink configuration
 # https://github.com/borghei/ink
 
-# Color theme: dark, light, dracula, catppuccin, nord, tokyo-night, gruvbox, solarized, terminal
+# Color theme: dark, light, github, github-dark, github-light, vscode-dark,
+# vscode-light, dracula, catppuccin, nord, tokyo-night, gruvbox, solarized, terminal
 # theme = "catppuccin"
 
 # Max rendering width: columns, or "narrow", "wide", "full" (or --width)
@@ -754,6 +773,10 @@ pub(crate) const STARTER_CONFIG: &str = r#"# ink configuration
 # legacy console fonts, screen readers). Unset: automatic on TERM=linux and
 # non-UTF-8 locales. Same as --ascii.
 # ascii = false
+
+# After an update, the reader's status bar says what's new for a few
+# seconds, with a link to the release notes. false: never. Default: true.
+# update_notice = true
 
 [keybindings]
 # Built-in preset: "default" (vim-flavored), "vim", or "emacs"

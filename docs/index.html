@@ -25,7 +25,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "ink",
-    "softwareVersion": "0.15.0",
+    "softwareVersion": "0.16.0",
     "description": "A terminal markdown reader. Renders markdown with syntax highlighting, inline images, mermaid diagrams, math, themes, tabs, search, a table of contents, presentation mode and a bat-style pager. Sanitizes untrusted files and blocks remote image fetches by default. A single Rust binary with no runtime dependencies.",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS, Linux, Windows",
@@ -684,8 +684,8 @@
       <ul>
         <li class="hide-sm"><a href="#features">Features</a></li>
         <li class="hide-sm"><a href="#docs">Docs</a></li>
-        <li class="hide-sm"><a href="https://github.com/borghei/ink/blob/main/CHANGELOG.md">Changelog</a></li>
-        <li><a class="gh" href="https://github.com/borghei/ink">GitHub <small>v0.15.0</small></a></li>
+        <li class="hide-sm"><a href="changelog.html">Changelog</a></li>
+        <li><a class="gh" href="https://github.com/borghei/ink">GitHub <small>v0.16.0</small></a></li>
       </ul>
     </nav>
   </div>
@@ -696,7 +696,7 @@
     <div class="wrap hero-grid">
       <div>
         <p class="eyebrow">
-          <a href="https://github.com/borghei/ink/releases/tag/v0.15.0">New in 0.15: footnote popups, full-width tables</a>
+          <a href="changelog.html#v0.16.0">New in 0.16: GitHub and VS Code themes, 2-D math</a>
           <span>macOS · Linux · Windows</span>
         </p>
         <h1 id="hero-title">Markdown, properly <em>typeset</em> in your terminal.</h1>
@@ -726,7 +726,7 @@
             <button class="copy" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>Copy</span></button>
           </div>
         </div>
-        <p class="install-more">Scoop, conda, mise, .deb, .rpm and prebuilt binaries: <a href="https://github.com/borghei/ink/blob/main/docs/install.md">every way to install</a>.</p>
+        <p class="install-more">Scoop, conda, mise, Nix, .deb, .rpm and prebuilt binaries: <a href="https://github.com/borghei/ink/blob/main/docs/install.md">every way to install</a>.</p>
       </div>
 
       <div class="term">
@@ -745,7 +745,7 @@
   <div class="wrap">
     <dl class="facts">
       <div><dt>1</dt><dd>binary, nothing else to install</dd></div>
-      <div><dt>9</dt><dd>themes, plus any you write</dd></div>
+      <div><dt>14</dt><dd>themes, plus any you write</dd></div>
       <div><dt>9</dt><dd>prebuilt targets, Raspberry Pi included</dd></div>
       <div><dt>0</dt><dd>network calls unless you ask</dd></div>
     </dl>
@@ -756,8 +756,8 @@
       <div class="copytext reveal">
         <p class="kicker">Diagrams and math</p>
         <h2 id="f-diagrams">Boxes, arrows and equations, drawn in text.</h2>
-        <p>Mermaid flowcharts, state, class and ER diagrams come out as real boxes and routed arrows, sized to your window. Git graphs get a lane per branch, Gantt charts a time axis, timelines and user journeys a row per event, mindmaps a tree.</p>
-        <p>LaTeX turns into Unicode you can read: <code>\sqrt{b^2-4ac}</code> is <code>√(b² - 4ac)</code>. No browser, no plugins, no external tools.</p>
+        <p>Mermaid flowcharts, state, class and ER diagrams come out as real boxes and routed arrows, sized to your window, and a wide one can use all of it. Git graphs get a lane per branch, Gantt charts a time axis, timelines and user journeys a row per event, mindmaps a tree.</p>
+        <p>LaTeX turns into Unicode you can read, and display math is laid out in two dimensions: fractions stack over a bar, roots get a radical, sums and limits take their bounds above and below. No browser, no plugins, no external tools.</p>
       </div>
       <div class="shots reveal">
         <div class="term">
@@ -797,14 +797,14 @@
     <div class="wrap row">
       <div class="copytext reveal">
         <p class="kicker">Themes</p>
-        <h2 id="f-themes">Your colors, or nine of ours.</h2>
-        <p>Press <code>T</code> and every theme previews live. The new <code>terminal</code> theme borrows your terminal's own palette, so the same setting fits light and dark setups.</p>
+        <h2 id="f-themes">Your colors, or fourteen of ours.</h2>
+        <p>Press <code>T</code> and every theme previews live. <code>github</code> and <code>vscode-dark</code> look the way you already know them, and the <code>terminal</code> theme borrows your terminal's own palette, so the same setting fits light and dark setups.</p>
         <p>Writing your own takes one TOML file. Colors can be hex, palette slots like <code>ansi:blue</code>, or <code>default</code>.</p>
       </div>
       <div class="reveal">
         <div class="term">
           <div class="term-bar" aria-hidden="true"><i></i><i></i><i></i><span>theme picker</span></div>
-          <img src="assets/shot-themes.png" alt="The ink theme picker listing the nine built-in themes over a rendered document" width="1200" height="720" loading="lazy" decoding="async">
+          <img src="assets/shot-themes.png" alt="The ink theme picker listing its fourteen built-in themes over a rendered document, previewing vscode-dark" width="1200" height="720" loading="lazy" decoding="async">
         </div>
         <div class="pair">
           <figure>
@@ -905,7 +905,7 @@
             <tr><th scope="row">Watch mode</th><td class="us"><span class="y">Yes</span></td><td><span class="n">No</span></td><td><span class="n">No</span></td><td><span class="n">No</span></td></tr>
             <tr><th scope="row">Presentation mode</th><td class="us"><span class="y">Yes</span></td><td><span class="n">No</span></td><td><span class="n">No</span></td><td><span class="n">No</span></td></tr>
             <tr><th scope="row">Pager mode</th><td class="us"><span class="y">Yes</span></td><td><span class="y">Yes</span></td><td><span class="n">No</span></td><td><span class="n">No</span></td></tr>
-            <tr><th scope="row">Built-in themes</th><td class="us">9</td><td>2</td><td>0</td><td>0</td></tr>
+            <tr><th scope="row">Built-in themes</th><td class="us">14</td><td>2</td><td>0</td><td>0</td></tr>
             <tr><th scope="row">Single binary</th><td class="us"><span class="y">Yes</span></td><td><span class="y">Yes</span></td><td><span class="y">Yes</span></td><td><span class="n">No</span></td></tr>
           </tbody>
         </table>
@@ -966,7 +966,7 @@
       <li><a href="https://github.com/borghei/ink">GitHub</a></li>
       <li><a href="https://github.com/borghei/ink/releases">Releases</a></li>
       <li><a href="https://crates.io/crates/ink-md">crates.io</a></li>
-      <li><a href="https://github.com/borghei/ink/blob/main/CHANGELOG.md">Changelog</a></li>
+      <li><a href="changelog.html">Changelog</a></li>
       <li><a href="https://github.com/borghei/ink/blob/main/LICENSE">License</a></li>
       <li><a href="llms.txt">llms.txt</a></li>
     </ul>

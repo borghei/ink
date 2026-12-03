@@ -1,6 +1,6 @@
 [package]
 name = "ink-md"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2021"
 # Highest rust-version declared by any resolved dependency (quantette, via
 # ratatui-image). CI's msrv job builds with exactly this toolchain.
@@ -8,6 +8,7 @@ rust-version = "1.90"
 authors = ["Amin Borghei <borghei.mohammadamin@gmail.com>"]
 description = "A terminal markdown reader that actually looks good: code, tables, images, mermaid diagrams and math, with search, tabs and a pager mode"
 license-file = "LICENSE"
+homepage = "https://borghei.github.io/ink/"
 repository = "https://github.com/borghei/ink"
 keywords = ["markdown", "terminal", "reader", "tui", "cli"]
 categories = ["command-line-utilities", "text-processing"]

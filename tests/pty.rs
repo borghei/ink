@@ -39,10 +39,9 @@ fn run_in_pty_ctl(
     mut respond: impl FnMut(&[u8], Duration) -> Option<Reply>,
 ) -> Session {
     let (mut master, slave) = open_pty(width);
-    let config_home = tempfile::tempdir().unwrap();
-    // An `ink/` directory makes ink use this (empty) config instead of the
+    // An `ink/` directory makes ink use this config instead of the
     // developer's real one.
-    std::fs::create_dir(config_home.path().join("ink")).unwrap();
+    let config_home = config_home(QUIET);
 
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ink"));
     cmd.args(args)
@@ -117,6 +116,19 @@ fn run_in_pty_ctl(
     Session { output }
 }
 
+/// The config every test starts from: no "what's new" notice, which a fresh
+/// config directory would otherwise show in the status bar of the first run.
+const QUIET: &str = "[behavior]\nupdate_notice = false\n";
+
+/// A config directory for `XDG_CONFIG_HOME`: `<dir>/ink/config.toml` holds
+/// `config`.
+fn config_home(config: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("ink")).unwrap();
+    std::fs::write(dir.path().join("ink/config.toml"), config).unwrap();
+    dir
+}
+
 fn open_pty(width: u16) -> (std::fs::File, OwnedFd) {
     let (mut m, mut s) = (0, 0);
     let mut size = libc::winsize {
@@ -181,6 +193,22 @@ fn doctor_reports_a_dark_background_from_osc_11() {
     );
     let text = String::from_utf8_lossy(&s.output);
     assert!(text.contains("auto -> dark"), "{text}");
+}
+
+/// `--theme github` asks the terminal for its background like `auto` does,
+/// and picks github-light on a light one.
+#[test]
+fn the_github_theme_follows_a_light_background() {
+    let s = run_in_pty(
+        &["--theme", "github", "doctor"],
+        &[],
+        answer_osc11(b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c"),
+    );
+    let text = String::from_utf8_lossy(&s.output);
+    assert!(
+        text.contains("github -> github-light (from --theme; ") && text.contains("via OSC 11"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -676,14 +704,7 @@ fn mouse(btn: u8, col: u16, row: u16, press: bool) -> Vec<u8> {
 /// A config directory whose clipboard route is OSC 52 only, so a test that
 /// copies never touches the machine's real clipboard.
 fn osc52_only_config() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("ink")).unwrap();
-    std::fs::write(
-        dir.path().join("ink/config.toml"),
-        "[behavior]\nclipboard = \"osc52\"\n",
-    )
-    .unwrap();
-    dir
+    config_home(&format!("{QUIET}clipboard = \"osc52\"\n"))
 }
 
 /// Runs the reader on the long anchor-link document with mouse capture on,
@@ -735,6 +756,60 @@ fn a_drag_across_a_link_selects_and_copies_instead_of_following() {
     assert!(!contains(&after, b"ARRIVED"), "the drag followed the link");
 }
 
+/// Moving the pointer (no button held) while the link hints are up leaves
+/// them up: the hint letter typed next still follows its link.
+#[test]
+fn a_mouse_move_does_not_close_the_link_hints() {
+    let doc = long_doc_with_anchor_link();
+    let config = osc52_only_config();
+    let marks = Marks::default();
+    let args = reader_args(doc.path());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut moves = Vec::new();
+    for col in 40..46 {
+        moves.extend(mouse(35, col, 10, true));
+    }
+    let s = run_in_pty(
+        &args,
+        &[("XDG_CONFIG_HOME", config.path().to_str().unwrap())],
+        type_steps(
+            vec![b"f".to_vec(), moves, b"a".to_vec()],
+            Marks::clone(&marks),
+        ),
+    );
+    assert!(contains(&s.output, b"\x1b[?1049l"), "reader did not exit");
+    let at = *marks.borrow().first().expect("f not sent");
+    assert!(!contains(&s.output[..at], b"ARRIVED"));
+    assert!(
+        contains(&s.output[at..], b"ARRIVED"),
+        "the hint letter after a mouse move did not follow the link"
+    );
+}
+
+/// A click that arrives together with the key that hides the sidebar lands
+/// where the document is drawn after the sidebar has gone: queued input is
+/// handled before drawing, but not a mouse action after the layout moved.
+#[test]
+fn a_click_queued_behind_closing_the_sidebar_hits_the_moved_document() {
+    let doc = long_doc_with_anchor_link();
+    let config = osc52_only_config();
+    // "go to target" is on row 2, columns 15-26, once the sidebar is gone.
+    let mut keys = b"t".to_vec();
+    keys.extend(mouse(0, 18, 2, true));
+    keys.extend(mouse(0, 18, 2, false));
+    let (out, m) = run_steps(
+        &["--toc"],
+        &[doc.path()],
+        &[("XDG_CONFIG_HOME", config.path().to_str().unwrap())],
+        vec![Reply::Type(keys)],
+    );
+    assert!(!contains(&out[..m[0]], b"ARRIVED"));
+    assert!(
+        contains(&out[m[0]..], b"ARRIVED"),
+        "the click was read against the layout with the sidebar"
+    );
+}
+
 #[test]
 fn a_click_off_any_link_does_nothing() {
     let mut click = mouse(0, 6, 2, true);
@@ -771,6 +846,25 @@ fn the_link_hint_overlay_lists_a_link_inside_a_table() {
     assert!(
         after.contains("https://e.com/table-only-target"),
         "table link missing from the overlay: {after}"
+    );
+}
+
+// Issue #65: a click follows any link on screen, but only 26 letters exist,
+// so the 27th distinct link on a tall screen was silently left out of `f`.
+// The reader now says how many have no letter.
+#[test]
+fn the_link_hint_overlay_says_when_links_are_left_without_a_letter() {
+    let mut body = String::new();
+    for i in 0..40 {
+        body.push_str(&format!("- [item {i}](https://e.com/{i})\n"));
+    }
+    let doc = md_file(&body);
+    let (out, m) = run_steps(&[], &[doc.path()], &[], keys(&[b"f"]));
+    let after = String::from_utf8_lossy(&out[m[0]..]);
+    assert!(after.contains("Follow link"), "no hint overlay: {after}");
+    assert!(
+        after.contains("has no letter"),
+        "nothing said about the unlabeled links: {after}"
     );
 }
 
@@ -938,7 +1032,12 @@ fn escape_closes_the_search_input_without_quitting() {
     let steps = keys(&[b"/zzz-no-such-text", b"\x1b", b"G"]);
     let (out, m) = run_steps(&[], &[doc.path()], &[], steps);
     let typed = String::from_utf8_lossy(&out[m[0]..m[1]]);
-    assert!(typed.contains("no matches"), "{typed}");
+    // "(no matches)": only changed cells are written, so the space between
+    // the words, blank before, may be skipped with a cursor move.
+    assert!(
+        typed.contains("(no") && typed.contains("matches)"),
+        "{typed}"
+    );
     assert!(contains(&out[m[2]..], b"the-very-last-line"));
 }
 
@@ -1087,8 +1186,7 @@ fn a_resize_under_an_overlay_relays_out_the_document() {
 #[test]
 fn the_theme_picker_previews_and_saves_the_choice() {
     let doc = long_doc_with_anchor_link();
-    let config = tempfile::tempdir().unwrap();
-    std::fs::create_dir(config.path().join("ink")).unwrap();
+    let config = config_home(QUIET);
     let steps = keys(&[b"T", b"j", b"\r"]);
     let (out, m) = run_steps(
         &[],
@@ -1336,4 +1434,53 @@ fn shift_b_returns_to_the_file_browser() {
         contains(&s.output[m[2]..], b"browser-doc-body"),
         "not reopened"
     );
+}
+
+/// Runs the reader on a short document with `XDG_CONFIG_HOME` at `home`,
+/// presses `j` after about three seconds, and returns the output with the
+/// offset at which it went out.
+fn run_with_config_home(home: &std::path::Path) -> (Vec<u8>, usize) {
+    let doc = md_file("# Notes\n\nshort body\n");
+    // Six empty steps: about three seconds before the key.
+    let steps = keys(&[b"", b"", b"", b"", b"", b"", b"j"]);
+    let (out, m) = run_steps(
+        &[],
+        &[doc.path()],
+        &[("XDG_CONFIG_HOME", home.to_str().unwrap())],
+        steps,
+    );
+    (out, m[6])
+}
+
+#[test]
+fn an_update_is_announced_once_and_the_first_key_takes_it_down() {
+    let version = env!("CARGO_PKG_VERSION");
+    let url = format!("changelog.html#v{version}");
+    // A first run after an update: no record of the last version yet.
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join("ink")).unwrap();
+    let (out, key) = run_with_config_home(home.path());
+    assert!(
+        contains(&out[..key], url.as_bytes()),
+        "no notice: {}",
+        String::from_utf8_lossy(&out)
+    );
+    assert!(
+        find_from(&out, b"words", key).is_some(),
+        "the usual status bar did not come back"
+    );
+    let recorded = std::fs::read_to_string(home.path().join("ink/last-version")).unwrap();
+    assert_eq!(recorded.trim(), version);
+
+    // The next run has seen this version: nothing to say.
+    let (out, _) = run_with_config_home(home.path());
+    assert!(!contains(&out, url.as_bytes()), "notice shown twice");
+}
+
+#[test]
+fn update_notice_false_in_the_config_turns_the_notice_off() {
+    let home = config_home(QUIET);
+    let (out, _) = run_with_config_home(home.path());
+    assert!(!contains(&out, b"changelog.html#v"), "notice shown");
+    assert!(!home.path().join("ink/last-version").exists());
 }

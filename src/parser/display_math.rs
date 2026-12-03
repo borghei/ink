@@ -51,7 +51,7 @@ pub fn fence(source: &str) -> String {
     out
 }
 
-fn code_fence_open(rest: &str) -> Option<(char, usize)> {
+pub(crate) fn code_fence_open(rest: &str) -> Option<(char, usize)> {
     let ch = rest.chars().next().filter(|&c| c == '`' || c == '~')?;
     let run = rest.chars().take_while(|&c| c == ch).count();
     // A backtick fence's info string cannot contain backticks.

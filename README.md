@@ -30,11 +30,11 @@ ink renders markdown in your terminal: code, tables, images, diagrams and math, 
 - **Proper rendering.** Headings, tables with alignment, task lists, footnotes, admonitions, frontmatter and wikilinks.
 - **Highlighted code.** Every major language, in bordered blocks. Press `c` to copy a block's raw source.
 - **Inline images.** Real pixels on Kitty, iTerm2, WezTerm, Ghostty and Sixel terminals, half-blocks everywhere else. SVG too.
-- **Mermaid diagrams.** Flowcharts, state, class and ER diagrams drawn as boxes and arrows, and sequence diagrams with lifelines. Git graphs, Gantt charts, timelines, user journeys, mindmaps and pie charts too.
-- **Math and emoji.** LaTeX renders as Unicode (`√(b² - 4ac)`) and `:rocket:` becomes 🚀.
+- **Mermaid diagrams.** Flowcharts, state, class and ER diagrams drawn as boxes and arrows, and sequence diagrams with lifelines. Git graphs, Gantt charts, timelines, user journeys, mindmaps and pie charts too. Wide ones can use the whole window.
+- **Math and emoji.** LaTeX renders as Unicode (`√(b² - 4ac)`), display math with stacked fractions and limits, and `:rocket:` becomes 🚀.
 - **Made for reading.** Search, a table of contents you can filter, tabs, a file browser, link hints, footnotes that open in a popup, and watch mode.
 - **Select and copy.** Keyboard or mouse selection, copy a section as markdown, and it works over SSH and tmux.
-- **9 themes.** Including `terminal`, which follows your terminal's own color scheme. Or write your own.
+- **14 themes.** GitHub and VS Code looks, and `terminal`, which follows your terminal's own color scheme. Or write your own.
 - **Pager mode.** `ink --plain` pages long output, prints clean text into pipes and handles `--line-range`, fzf previews and git diffs.
 - **Safe with untrusted files.** Escape sequences are stripped, and remote images stay off unless you ask for them.
 
@@ -94,6 +94,8 @@ Thanks to everyone who has sent a pull request:
 - [@narma](https://github.com/narma) for honouring `--width full` and wide column counts in the reader ([#34](https://github.com/borghei/ink/pull/34))
 - [@feraxhp](https://github.com/feraxhp) for richer code highlighting in the terminal theme ([#33](https://github.com/borghei/ink/pull/33))
 - [@marcelmanz](https://github.com/marcelmanz) for `gg` to jump to the top ([#46](https://github.com/borghei/ink/pull/46))
+- [@xuoe](https://github.com/xuoe) for the Nix flake ([#64](https://github.com/borghei/ink/pull/64))
+- [@Oseenix](https://github.com/Oseenix) for two-dimensional display math and wide mermaid diagrams ([#66](https://github.com/borghei/ink/pull/66), [#67](https://github.com/borghei/ink/pull/67))
 
 ## License
 

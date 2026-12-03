@@ -8,16 +8,17 @@ ink is a command-line tool that renders markdown files in the terminal with rich
 
 - Renders markdown with syntax highlighting, tables (with column alignment), blockquotes, lists, task lists, footnotes, definition lists, HTML superscript (<sup>) and subscript (<sub>), and horizontal rules
 - Displays inline images using terminal graphics protocols (Kitty, iTerm2, Sixel) where supported, falling back to Unicode half-block characters (any true-color terminal); --image-protocol selects the renderer
-- Renders mermaid diagrams as text art: flowcharts (laid out with boxes and routed edges, all directions), state, class and ER diagrams, sequence diagrams (participant boxes over lifelines, solid and dotted arrows, notes, activations, loop/alt/opt/par frames), git graphs (a lane per branch), timelines, user journeys, pie charts, Gantt charts and mindmaps
+- Renders mermaid diagrams as text art: flowcharts (laid out with boxes and routed edges, all directions), state, class and ER diagrams, sequence diagrams (participant boxes over lifelines, solid and dotted arrows, notes, activations, loop/alt/opt/par frames), git graphs (a lane per branch), timelines, user journeys, pie charts, Gantt charts and mindmaps; a diagram wider than the 120-column text column may use the whole window
 - Supports GitHub-style admonitions (NOTE, TIP, IMPORTANT, WARNING, CAUTION) with custom titles, and Obsidian callouts
 - YAML and TOML frontmatter: hidden by default, shown as a key/value box with --frontmatter (JSON frontmatter is never hidden; with --frontmatter it gets the box when markdown follows it)
 - Supports wikilink syntax: [[page]] and [[page|display text]]
 - Renders inline/block math ($...$, $$...$$, ```math) as Unicode text (Greek, operators, super/subscripts, stacked fractions and operator limits in display math, roots, binomials, braces, bold, matrices, cases) and resolves :emoji: shortcodes
-- Interactive TUI with multi-tab support, in-document search (n/N to cycle matches), keyboard link opening (press f), footnotes that open in a popup, a help overlay (?), and a table of contents sidebar
+- Interactive TUI with multi-tab support, in-document search (n/N to cycle matches), keyboard link opening (press f; it says how many on-screen links have no letter when there are more than 26), footnotes that open in a popup, a help overlay (?), and a table of contents sidebar
 - Text selection and clipboard copy: v/V for character- and line-wise visual selection (y copies), mouse drag with double-click word and triple-click line, c to copy a code block's raw source, Y to copy the current section's markdown; delivered over OSC 52 (works across SSH/tmux) and a native helper (pbcopy/wl-copy/xclip/xsel/clip.exe)
 - File browser mode for exploring directories of markdown files
-- 9 built-in color themes (including terminal, which follows your terminal's palette) with auto dark/light detection, live theme picker that saves to config, plus custom TOML themes
+- 14 built-in color themes (including GitHub and VS Code looks, and terminal, which follows your terminal's palette) with auto dark/light detection, live theme picker that saves to config, plus custom TOML themes
 - Presentation mode (split on --- separators), navigate with arrows/space
+- After an update, the status bar names the new release's headlines once and links to its notes on the changelog page; [behavior] update_notice = false turns it off
 - Watch mode for live-reloading on file changes
 - Pager mode: `ink --plain` on a TTY pages long output through $PAGER (like bat); --line-range START:END renders only those source lines
 - Honors NO_COLOR and downgrades to 256-color on non-truecolor terminals
@@ -39,7 +40,8 @@ ink is a command-line tool that renders markdown files in the terminal with rich
 curl -fsSL https://raw.githubusercontent.com/borghei/ink/main/install.sh | sh    # macOS / Linux (picks glibc or static musl build)
 irm https://raw.githubusercontent.com/borghei/ink/main/install.ps1 | iex         # Windows PowerShell (x64 / ARM64)
 cargo install ink-md                                                             # from source (Rust 1.90+)
-INK_VERSION=v0.15.0 sh install.sh                                                # pin a version
+nix run github:borghei/ink -- README.md                                          # Nix flake (also a package and an overlay)
+INK_VERSION=v0.16.0 sh install.sh                                                # pin a version
 
 Prebuilt: Linux amd64/arm64 (glibc 2.35+), static musl Linux amd64/arm64/armv7 (any distro), macOS amd64/arm64, Windows amd64/arm64; .deb/.rpm and tar.gz/zip archives include the man page and completions. Verify with SHA256SUMS or `gh attestation verify <file> --repo borghei/ink`.
 
@@ -66,6 +68,7 @@ ink man                  # man page
 - Configuration and keybindings: https://github.com/borghei/ink/blob/main/docs/configuration.md
 - Command line: https://github.com/borghei/ink/blob/main/docs/cli.md
 - Troubleshooting: https://github.com/borghei/ink/blob/main/docs/troubleshooting.md
+- Changelog: https://borghei.github.io/ink/changelog.html (one anchor per release, e.g. #v0.16.0)
 - Full feature dump for LLMs: https://borghei.github.io/ink/llms-full.txt
 
 ## Links

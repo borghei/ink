@@ -244,5 +244,5 @@ ink diff old.md new.md    # diff two markdown files
 | Presentation mode | Yes | No | No | No |
 | Pager mode | Yes | Yes | No | No |
 | Completions and man page | Yes | Yes | Yes | No |
-| Built-in themes | 9 | 2 | 0 | 0 |
+| Built-in themes | 14 | 2 | 0 | 0 |
 | Single binary | Yes | Yes | Yes | No |

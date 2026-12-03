@@ -38,12 +38,16 @@ const ASCII_BORDER: ratatui::symbols::border::Set<'static> = ratatui::symbols::b
 
 /// Convert our StyledLine list into ratatui Lines for display.
 pub fn styled_lines_to_ratatui(lines: &[StyledLine], theme_name: &str) -> Vec<Line<'static>> {
-    let t = theme::resolve_theme(theme_name);
+    styled_lines_to_ratatui_in(lines, &theme::resolve_theme(theme_name))
+}
+
+/// [`styled_lines_to_ratatui`] with the theme already resolved.
+pub fn styled_lines_to_ratatui_in(lines: &[StyledLine], t: &theme::Theme) -> Vec<Line<'static>> {
     lines
         .iter()
         .map(|line| {
             let spans: Vec<Span<'static>> =
-                line.spans.iter().map(|s| span_to_ratatui(s, &t)).collect();
+                line.spans.iter().map(|s| span_to_ratatui(s, t)).collect();
             Line::from(spans)
         })
         .collect()
@@ -266,32 +270,67 @@ pub fn render_document_with_search(
 ) {
     let offset = scroll_offset.min(lines.len());
     let end = (offset + area.height as usize).min(lines.len());
-    let visible = &lines[offset..end];
+    let visible = lines[offset..end].to_vec();
+    render_visible(frame, area, visible, offset, search, selection, plain, t);
+}
 
+/// [`render_document_with_search`] for the laid-out document itself: only
+/// the lines on screen are converted for drawing, so a reader keeps one copy
+/// of the document rather than two.
+#[allow(clippy::too_many_arguments)]
+pub fn render_styled_document_with_search(
+    frame: &mut Frame,
+    area: Rect,
+    lines: &[StyledLine],
+    scroll_offset: usize,
+    search: &SearchState,
+    selection: Option<&Selection>,
+    plain: &[String],
+    t: &theme::Theme,
+) {
+    let offset = scroll_offset.min(lines.len());
+    let end = (offset + area.height as usize).min(lines.len());
+    let visible = styled_lines_to_ratatui_in(&lines[offset..end], t);
+    render_visible(frame, area, visible, offset, search, selection, plain, t);
+}
+
+/// Draw the viewport's lines (`visible`, the first of them document line
+/// `offset`) with search matches and the selection painted over them.
+#[allow(clippy::too_many_arguments)]
+fn render_visible(
+    frame: &mut Frame,
+    area: Rect,
+    visible: Vec<Line<'static>>,
+    offset: usize,
+    search: &SearchState,
+    selection: Option<&Selection>,
+    plain: &[String],
+    t: &theme::Theme,
+) {
     let searching = !search.query.is_empty() && !search.matches.is_empty();
     let rendered: Vec<Line<'static>> = if searching {
         let match_color = theme::hex_to_color(&t.colors.search_match);
         let current_color = theme::hex_to_color(&t.colors.search_current);
         visible
-            .iter()
+            .into_iter()
             .enumerate()
             .map(|(i, line)| {
                 let abs = offset + i;
                 let is_current = search.is_current_match_line(abs);
                 let is_match = search.is_match_line(abs);
                 if !is_match && !is_current {
-                    return line.clone();
+                    return line;
                 }
                 let hi_color = if is_current {
                     current_color
                 } else {
                     match_color
                 };
-                highlight_query_in_line(line, &search.query, hi_color, is_current)
+                highlight_query_in_line(&line, &search.query, hi_color, is_current)
             })
             .collect()
     } else {
-        visible.to_vec()
+        visible
     };
 
     // Selection paints last: it is the thing the user is actively pointing at,
@@ -384,6 +423,12 @@ fn restyle_columns(line: &Line<'static>, from: usize, to: usize, style: Style) -
     Line::from(out)
 }
 
+/// A count as a terminal dimension: `as u16` would wrap a note or line
+/// longer than 65,535 into a tiny popup.
+fn saturating_u16(n: usize) -> u16 {
+    u16::try_from(n).unwrap_or(u16::MAX)
+}
+
 /// Lowercase `s`, and map every byte of the result back to the byte offset in
 /// `s` it came from.
 ///
@@ -414,7 +459,10 @@ fn highlight_query_in_line(
     hi_color: Color,
     is_current: bool,
 ) -> Line<'static> {
-    let query_lower = query.to_lowercase();
+    // Char by char, as the search itself and the lowered text are: the
+    // string form turns a final `Σ` into `ς`, so `ΟΔΟΣ` found its line but
+    // highlighted nothing there.
+    let query_lower: String = query.chars().flat_map(char::to_lowercase).collect();
     // An empty query matches at every position — it would never advance.
     if query_lower.is_empty() {
         return line.clone();
@@ -705,7 +753,9 @@ pub fn render_help(frame: &mut Frame, area: Rect, t: &theme::Theme) {
         .collect();
 
     let popup_width = 48u16.min(area.width.saturating_sub(2));
-    let popup_height = (lines.len() as u16 + 4).min(area.height.saturating_sub(2));
+    let popup_height = saturating_u16(lines.len())
+        .saturating_add(4)
+        .min(area.height.saturating_sub(2));
     let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let y = area.y + (area.height.saturating_sub(popup_height)) / 2;
     let popup_area = Rect::new(x, y, popup_width, popup_height);
@@ -781,6 +831,37 @@ pub fn render_flash_bar(frame: &mut Frame, area: Rect, message: &str, t: &theme:
     );
 }
 
+/// Render the "what's new" notice in the status bar: the text, then the
+/// release notes' URL underlined in the link colour.
+pub fn render_notice_bar(
+    frame: &mut Frame,
+    area: Rect,
+    notice: &crate::whats_new::Notice,
+    t: &theme::Theme,
+) {
+    let bg = theme::hex_to_color(&t.colors.status_bar_bg);
+    let accent = theme::hex_to_color(&t.colors.heading2);
+    let link = theme::hex_to_color(&t.colors.link_url);
+    let (text, url) = notice.fit(
+        area.width.saturating_sub(2) as usize,
+        crate::glyphs::current().ascii,
+    );
+    let line = Line::from(vec![
+        Span::styled(format!(" {text}"), Style::default().fg(accent).bg(bg)),
+        Span::styled(
+            url.to_string(),
+            Style::default()
+                .fg(link)
+                .bg(bg)
+                .add_modifier(Modifier::UNDERLINED),
+        ),
+    ]);
+    frame.render_widget(
+        Paragraph::new(vec![line]).style(Style::default().bg(bg)),
+        area,
+    );
+}
+
 /// Render the link-hint overlay: a centered popup listing labeled links.
 pub fn render_link_hints(
     frame: &mut Frame,
@@ -838,7 +919,9 @@ pub fn render_link_hints(
         })
         .collect();
 
-    let popup_height = (lines.len() as u16 + 4).min(area.height.saturating_sub(2));
+    let popup_height = saturating_u16(lines.len())
+        .saturating_add(4)
+        .min(area.height.saturating_sub(2));
     let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let y = area.y + (area.height.saturating_sub(popup_height)) / 2;
     let popup_area = Rect::new(x, y, popup_width, popup_height);
@@ -863,9 +946,9 @@ pub fn render_link_hints(
 /// each side, at most the pane; as tall as its `lines` plus the border, at
 /// most two fifths of the pane but never under five rows.
 pub fn footnote_rect(area: Rect, width: usize, lines: usize) -> Rect {
-    let w = ((width + 4).max(30) as u16).min(area.width);
+    let w = saturating_u16((width + 4).max(30)).min(area.width);
     let most = (area.height * 2 / 5).max(5);
-    let h = ((lines + 2) as u16).min(most).min(area.height);
+    let h = saturating_u16(lines + 2).min(most).min(area.height);
     let x = area.x + (area.width - w) / 2;
     let y = area.y + area.height - h;
     Rect::new(x, y, w, h)
@@ -977,7 +1060,12 @@ pub fn render_theme_picker(
     let border_color = theme::hex_to_color(&t.colors.table_border);
 
     let popup_width = 26u16;
-    let popup_height = (themes.len() as u16) + 4;
+    // On a short terminal the list scrolls to keep the selection in view.
+    let popup_height = saturating_u16(themes.len())
+        .saturating_add(4)
+        .min(area.height);
+    let rows = usize::from(popup_height.saturating_sub(2)).max(1);
+    let scroll = selected.saturating_sub(rows - 1) as u16;
     let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let y = area.y + (area.height.saturating_sub(popup_height)) / 2;
     let popup_area = Rect::new(x, y, popup_width, popup_height);
@@ -1025,7 +1113,10 @@ pub fn render_theme_picker(
         )
         .style(Style::default().bg(bg));
 
-    frame.render_widget(Paragraph::new(lines).block(block), popup_area);
+    frame.render_widget(
+        Paragraph::new(lines).block(block).scroll((scroll, 0)),
+        popup_area,
+    );
 }
 
 #[cfg(test)]
@@ -1098,6 +1189,14 @@ mod tests {
     fn highlights_plain_ascii_match() {
         let out = highlight("Hello World", "world");
         assert_eq!(spans_of(&out), vec!["Hello ", "World"]);
+    }
+
+    #[test]
+    fn a_query_ending_in_capital_sigma_is_highlighted() {
+        let out = highlight("ΟΔΟΣ ΑΘΗΝΑΣ", "οδοΣ");
+        assert_eq!(spans_of(&out), vec!["ΟΔΟΣ", " ΑΘΗΝΑΣ"]);
+        let out = highlight("ΟΔΟΣ ΑΘΗΝΑΣ", "ΟΔΟΣ");
+        assert_eq!(spans_of(&out), vec!["ΟΔΟΣ", " ΑΘΗΝΑΣ"]);
     }
 
     #[test]

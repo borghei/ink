@@ -38,8 +38,8 @@ struct Tab {
     /// `content` line maps back to a line of the file; `None` when that
     /// mapping is not known to hold.
     line_offset: Option<usize>,
+    /// The laid-out document. Drawing converts only the lines on screen.
     styled_lines: Vec<crate::layout::StyledLine>,
-    ratatui_lines: Vec<Line<'static>>,
     /// Per-line rendered text. Selection columns, clipboard extraction, and
     /// hint placement all measure against these.
     plain: Vec<String>,
@@ -48,7 +48,8 @@ struct Tab {
     /// Every footnote's text, for the footnote popup.
     footnotes: Vec<crate::layout::FootnoteSpec>,
     /// Per-line text, lowercased once, for allocation-free search scans.
-    lowered: Vec<String>,
+    /// Built on the first search, not for every tab and layout.
+    lowered: std::cell::OnceCell<Vec<String>>,
     scroll_offset: usize,
     toc: TocState,
     /// Every top-level heading's anchor text (`LayoutHeading::anchor`) and
@@ -92,6 +93,43 @@ struct NavEntry {
     source: Arc<str>,
     mtime: Option<SystemTime>,
     scroll_offset: usize,
+}
+
+impl Tab {
+    /// Per-line text, lowercased, for search: built the first time it is
+    /// asked for. Per span, joined with a separator no typed query can
+    /// contain, and lowercased char by char — the same algorithm the
+    /// highlighter uses. A query that straddled a span boundary used to
+    /// count as a match that nothing highlighted; now count and highlight
+    /// agree by construction.
+    fn lowered(&self) -> &[String] {
+        self.lowered.get_or_init(|| {
+            self.styled_lines
+                .iter()
+                .map(|line| {
+                    let mut joined = String::new();
+                    for (i, span) in line.spans.iter().enumerate() {
+                        if i > 0 {
+                            joined.push('\u{1}');
+                        }
+                        joined.extend(span.text.chars().flat_map(char::to_lowercase));
+                    }
+                    joined
+                })
+                .collect()
+        })
+    }
+}
+
+/// Find the search query in `tab` again (a key typed, the tab rebuilt or
+/// switched to). Without a query there is nothing to find, and the search
+/// index is not built.
+fn rescan(search: &mut SearchState, tab: &Tab) {
+    if search.query.is_empty() {
+        search.matches.clear();
+    } else {
+        search.update_matches(tab.lowered());
+    }
 }
 
 impl NavEntry {
@@ -179,18 +217,10 @@ struct CodeHint {
     source: String,
 }
 
-/// Available themes for the theme picker.
-const THEME_LIST: &[&str] = &[
-    "dark",
-    "light",
-    "dracula",
-    "catppuccin",
-    "nord",
-    "tokyo-night",
-    "gruvbox",
-    "solarized",
-    "terminal",
-];
+/// Available themes for the theme picker: the built-ins, in display order.
+/// `github` is listed, previewed and saved by that name; it picks its light
+/// or dark variant from the terminal background, like `auto`.
+const THEME_LIST: &[&str] = theme::BUILTIN_THEMES;
 
 /// How the document viewer exited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,6 +446,15 @@ pub(crate) fn exit_if_signalled() {
 }
 
 pub fn run(source: String, args: Args) -> Result<AppExit> {
+    run_with_notice(source, args, None)
+}
+
+/// [`run`], showing `notice` in the status bar for the first few seconds.
+pub(crate) fn run_with_notice(
+    source: String,
+    args: Args,
+    notice: Option<crate::whats_new::Notice>,
+) -> Result<AppExit> {
     let mouse_capture = args.mouse_capture;
 
     // Probe the terminal for a graphics protocol (Kitty/iTerm2/Sixel) BEFORE
@@ -437,7 +476,7 @@ pub fn run(source: String, args: Args) -> Result<AppExit> {
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    let result = run_inner(&mut terminal, source, args, &graphics);
+    let result = run_inner(&mut terminal, source, args, &graphics, notice);
 
     restore_terminal()?;
     exit_if_signalled();
@@ -508,6 +547,12 @@ struct Reader<'g> {
     selection: SelectionState,
     // Transient status message ("copied 84 chars") and when it was set.
     flash: Option<(String, Instant)>,
+    // What's new in this version, and when it went up. Stays in the status
+    // bar (behind any flash) until a key, a click or the wheel, or until it
+    // times out.
+    notice: Option<(crate::whats_new::Notice, Instant)>,
+    // Where the status bar was last drawn: a click on the notice opens it.
+    bar_rect: Rect,
     // Where the document was last drawn, for translating mouse coordinates.
     doc_rect: Rect,
     // Where the TOC's heading list was last drawn (empty when hidden), for
@@ -525,6 +570,27 @@ struct Reader<'g> {
     dirty: bool,
     // Set on every Resize event; the rebuild runs once events stop for 80ms.
     resize_pending: Option<std::time::Instant>,
+    /// The theme frames are drawn with; see [`Reader::theme`].
+    theme: DrawTheme,
+}
+
+/// A theme resolved for drawing, with the name and generation it was
+/// resolved for. Resolving builds every colour string again (and reads a
+/// custom theme's file), which a frame need not pay for.
+struct DrawTheme {
+    name: String,
+    gen: u32,
+    theme: std::rc::Rc<theme::Theme>,
+}
+
+impl DrawTheme {
+    fn resolve(name: &str, gen: u32) -> Self {
+        Self {
+            name: name.to_string(),
+            gen,
+            theme: std::rc::Rc::new(theme::resolve_theme(name)),
+        }
+    }
 }
 
 impl<'g> Reader<'g> {
@@ -599,6 +665,7 @@ impl<'g> Reader<'g> {
             }
         }
 
+        let args_theme = args.theme.clone();
         Self {
             args,
             graphics,
@@ -618,6 +685,8 @@ impl<'g> Reader<'g> {
                 last_click: None,
             },
             flash: None,
+            notice: None,
+            bar_rect: Rect::new(0, 0, 0, 0),
             doc_rect: Rect::new(0, 0, 0, 0),
             toc_rect: Rect::new(0, 0, 0, 0),
             theme_gen,
@@ -625,7 +694,17 @@ impl<'g> Reader<'g> {
             file_missing: false,
             dirty: true,
             resize_pending: None,
+            theme: DrawTheme::resolve(&args_theme, theme_gen),
         }
+    }
+
+    /// The theme to draw with, resolved again only when the theme's name or
+    /// generation has changed since.
+    fn theme(&mut self) -> std::rc::Rc<theme::Theme> {
+        if self.theme.name != self.args.theme || self.theme.gen != self.theme_gen {
+            self.theme = DrawTheme::resolve(&self.args.theme, self.theme_gen);
+        }
+        std::rc::Rc::clone(&self.theme.theme)
     }
 
     /// How the next key is read: by the open overlay, visual mode, the
@@ -664,7 +743,33 @@ impl<'g> Reader<'g> {
         view: View,
     ) -> Result<Option<AppExit>> {
         // Any recognized action changes state → redraw on the next iteration.
-        self.dirty = true;
+        // An unbound key changes nothing, except that it closes the hints.
+        let closes_hints = matches!(
+            self.overlays.open,
+            Overlay::LinkHints { .. } | Overlay::CodeHints(_)
+        );
+        if action != Action::None || closes_hints {
+            self.dirty = true;
+        }
+
+        // The first key, click or wheel turn takes the update notice down,
+        // and still does what it does: `q` quits at once, as always. A click
+        // on the notice opens the release notes.
+        if self.notice.is_some() {
+            match action {
+                Action::None | Action::Resize(..) => {}
+                Action::MouseDrag(..) | Action::MouseUp(..) => {}
+                Action::MouseDown(col, row) if self.bar_rect.contains(Position::new(col, row)) => {
+                    if let Some((notice, _)) = self.notice.take() {
+                        if let Some(url) = web_target(&notice.url) {
+                            let _ = open::that_detached(&url);
+                        }
+                    }
+                    return Ok(None);
+                }
+                _ => self.notice = None,
+            }
+        }
 
         // The wheel scrolls what is under the pointer: the sidebar, or
         // (as an ordinary scroll) the document. With a popup open it goes to
@@ -775,7 +880,7 @@ impl<'g> Reader<'g> {
         tab.toc.update_selection_in(
             tab.scroll_offset,
             view.viewport_height as usize,
-            tab.ratatui_lines.len(),
+            tab.styled_lines.len(),
         );
         Ok(None)
     }
@@ -1067,8 +1172,7 @@ impl<'g> Reader<'g> {
             }
             Action::SearchInput(c) => {
                 self.search.push_char(c);
-                self.search
-                    .update_matches(&self.tabs[self.active_tab].lowered);
+                rescan(&mut self.search, &self.tabs[self.active_tab]);
                 // Auto-jump to first match
                 if let Some(line) = self.search.current_line() {
                     self.tabs[self.active_tab].scroll_offset = line.min(max_scroll);
@@ -1076,8 +1180,7 @@ impl<'g> Reader<'g> {
             }
             Action::SearchBackspace => {
                 self.search.pop_char();
-                self.search
-                    .update_matches(&self.tabs[self.active_tab].lowered);
+                rescan(&mut self.search, &self.tabs[self.active_tab]);
                 if let Some(line) = self.search.current_line() {
                     self.tabs[self.active_tab].scroll_offset = line.min(max_scroll);
                 }
@@ -1145,8 +1248,7 @@ impl<'g> Reader<'g> {
                     self.theme_gen,
                     self.graphics,
                 );
-                self.search
-                    .update_matches(&self.tabs[self.active_tab].lowered);
+                rescan(&mut self.search, &self.tabs[self.active_tab]);
             }
 
             // Help overlay
@@ -1165,8 +1267,22 @@ impl<'g> Reader<'g> {
                 let len = tab.styled_lines.len();
                 let offset = tab.scroll_offset.min(len);
                 let end = (offset + viewport_height as usize).min(len);
-                let mut hints = collect_link_hints(&tab.styled_lines[offset..end]);
-                add_footnote_hints(&mut hints, &tab.styled_lines[offset..end], &tab.footnotes);
+                let (mut hints, links_left) = collect_link_hints(&tab.styled_lines[offset..end]);
+                let notes_left =
+                    add_footnote_hints(&mut hints, &tab.styled_lines[offset..end], &tab.footnotes);
+                // A click follows any link or footnote on screen; a letter
+                // can only reach 26 of them. Say so, and point at the way out.
+                let unlabeled = links_left + notes_left;
+                if unlabeled > 0 {
+                    let msg = if unlabeled == 1 {
+                        "1 more link on screen has no letter; scroll or click it".to_string()
+                    } else {
+                        format!(
+                            "{unlabeled} more links on screen have no letter; scroll or click them"
+                        )
+                    };
+                    self.flash = Some((msg, Instant::now()));
+                }
                 // Each `f` starts out following links, whatever the last
                 // one switched to with `Y`.
                 if !hints.is_empty() {
@@ -1294,8 +1410,7 @@ impl<'g> Reader<'g> {
                     self.theme_gen,
                     self.graphics,
                 );
-                self.search
-                    .update_matches(&self.tabs[self.active_tab].lowered);
+                rescan(&mut self.search, &self.tabs[self.active_tab]);
                 self.flash = msg.map(|m| (m, Instant::now()));
             }
 
@@ -1337,8 +1452,7 @@ impl<'g> Reader<'g> {
             self.theme_gen,
             self.graphics,
         );
-        self.search
-            .update_matches(&self.tabs[self.active_tab].lowered);
+        rescan(&mut self.search, &self.tabs[self.active_tab]);
         Ok(())
     }
 
@@ -1364,7 +1478,7 @@ impl<'g> Reader<'g> {
                     self.theme_gen,
                     self.graphics,
                 );
-                self.search.update_matches(&tab.lowered);
+                rescan(&mut self.search, tab);
             }
             tab.toc.update_selection(tab.scroll_offset);
             tab.toc.focus();
@@ -1567,12 +1681,16 @@ impl<'g> Reader<'g> {
 
     /// Catch up on what changed outside the input queue since the last
     /// turn (the watched file, a settled resize, the sidebar going away,
-    /// an expired flash), and measure this turn's view.
-    fn update(&mut self, terminal: &mut Tui, viewport_height: u16) -> Result<View> {
-        self.reload_watched_file(terminal, viewport_height)?;
-        self.settle_resize(terminal, viewport_height)?;
-        self.drop_hidden_toc_focus(terminal.size()?.width);
+    /// an expired flash), and measure this turn's view. `size` is the
+    /// terminal's, read once for the turn.
+    fn update(&mut self, size: Size) -> View {
+        // Top bar, separator and bottom bar.
+        let viewport_height = size.height.saturating_sub(3);
+        self.reload_watched_file(size.width, viewport_height);
+        self.settle_resize(size.width, viewport_height);
+        self.drop_hidden_toc_focus(size.width);
         self.expire_flash();
+        self.expire_notice();
 
         // The heading list sits under the sidebar's title row.
         let toc_rows = viewport_height.saturating_sub(1) as usize;
@@ -1581,20 +1699,20 @@ impl<'g> Reader<'g> {
         }
 
         let tab = &self.tabs[self.active_tab];
-        let total_lines = tab.ratatui_lines.len();
+        let total_lines = tab.styled_lines.len();
         let max_scroll = total_lines.saturating_sub(viewport_height as usize);
-        Ok(View {
+        View {
             viewport_height,
             toc_rows,
             total_lines,
             max_scroll,
-        })
+        }
     }
 
     /// --watch: if the current doc is the watched file and it changed, rebuild it.
-    fn reload_watched_file(&mut self, terminal: &mut Tui, viewport_height: u16) -> Result<()> {
+    fn reload_watched_file(&mut self, width: u16, viewport_height: u16) {
         let (Some(w), Some(input)) = (self.watcher.as_ref(), self.args.inputs.first()) else {
-            return Ok(());
+            return;
         };
         let path = std::path::Path::new(input);
         if self.tabs[self.active_tab].filename == *input && w.check(path) {
@@ -1606,7 +1724,7 @@ impl<'g> Reader<'g> {
                         crate::parser::frontmatter::strip_frontmatter(&new_source).1
                     };
                     let toc_visible = self.tabs[self.active_tab].toc.visible;
-                    let term_w = effective_width(terminal.size()?.width, toc_visible);
+                    let term_w = effective_width(width, toc_visible);
                     let slides = crate::slides::split_slides(&deck);
                     if !slides.is_empty() {
                         self.tabs = slides
@@ -1625,8 +1743,7 @@ impl<'g> Reader<'g> {
                         self.active_tab = self.active_tab.min(self.tabs.len() - 1);
                         self.tabs[self.active_tab].toc.visible = toc_visible;
                     }
-                    self.search
-                        .update_matches(&self.tabs[self.active_tab].lowered);
+                    rescan(&mut self.search, &self.tabs[self.active_tab]);
                     self.file_missing = false;
                     self.dirty = true;
                 }
@@ -1636,13 +1753,12 @@ impl<'g> Reader<'g> {
                         new_source.into(),
                         Anchor::KeepOffset,
                         &self.args,
-                        terminal.size()?.width,
+                        width,
                         viewport_height as usize,
                         self.theme_gen,
                         self.graphics,
                     );
-                    self.search
-                        .update_matches(&self.tabs[self.active_tab].lowered);
+                    rescan(&mut self.search, &self.tabs[self.active_tab]);
                     if self.file_missing {
                         self.file_missing = false;
                     }
@@ -1658,28 +1774,25 @@ impl<'g> Reader<'g> {
                 }
             }
         }
-        Ok(())
     }
 
     /// Debounced resize: rebuild once the flurry of events has settled.
-    fn settle_resize(&mut self, terminal: &mut Tui, viewport_height: u16) -> Result<()> {
+    fn settle_resize(&mut self, width: u16, viewport_height: u16) {
         if let Some(t0) = self.resize_pending {
             if t0.elapsed() >= Duration::from_millis(80) {
                 self.resize_pending = None;
                 rebuild_tab(
                     &mut self.tabs[self.active_tab],
                     &self.args,
-                    terminal.size()?.width,
+                    width,
                     viewport_height as usize,
                     self.theme_gen,
                     self.graphics,
                 );
-                self.search
-                    .update_matches(&self.tabs[self.active_tab].lowered);
+                rescan(&mut self.search, &self.tabs[self.active_tab]);
                 self.dirty = true;
             }
         }
-        Ok(())
     }
 
     /// The sidebar is not drawn (the window shrank, or it was hidden):
@@ -1703,6 +1816,16 @@ impl<'g> Reader<'g> {
         }
     }
 
+    /// The update notice is worth ten seconds of the status bar.
+    fn expire_notice(&mut self) {
+        if let Some((_, at)) = self.notice {
+            if at.elapsed() >= Duration::from_secs(10) {
+                self.notice = None;
+                self.dirty = true;
+            }
+        }
+    }
+
     /// Draw the reader, and mark it clean.
     fn draw(&mut self, terminal: &mut Tui, view: View) -> Result<()> {
         terminal.draw(|frame| self.render(frame, view))?;
@@ -1715,10 +1838,10 @@ impl<'g> Reader<'g> {
     /// were drawn, for the mouse.
     fn render(&mut self, frame: &mut Frame, view: View) {
         let size = frame.area();
+        let t = self.theme();
         let tab = &self.tabs[self.active_tab];
 
         // Fill entire frame with theme background color
-        let t = theme::resolve_theme(&self.args.theme);
         if let Some(ref bg_hex) = t.colors.bg {
             let bg_color = theme::hex_to_color(bg_hex);
             let bg_block = ratatui::widgets::Block::default().style(Style::default().bg(bg_color));
@@ -1808,12 +1931,11 @@ impl<'g> Reader<'g> {
         self.doc_rect = doc_area;
 
         // Render document (with search highlights and selection)
-        render::render_document_with_search(
+        render::render_styled_document_with_search(
             frame,
             doc_area,
-            &tab.ratatui_lines,
+            &tab.styled_lines,
             tab.scroll_offset,
-            view.total_lines,
             &self.search,
             self.selection.sel.as_ref(),
             &tab.plain,
@@ -1822,6 +1944,7 @@ impl<'g> Reader<'g> {
 
         render_images(frame, tab, doc_area, &t);
         self.render_overlays(frame, main_area, doc_area, &t);
+        self.bar_rect = bottom_bar_area;
         self.render_bottom_bar(frame, bottom_bar_area, tab_info, &t);
     }
 
@@ -1872,7 +1995,7 @@ impl<'g> Reader<'g> {
             Overlay::Footnote { name, scroll } => {
                 let tab = &self.tabs[self.active_tab];
                 if let Some(note) = tab.footnotes.iter().find(|f| &f.name == name) {
-                    let lines = render::styled_lines_to_ratatui(&note.lines, &self.args.theme);
+                    let lines = render::styled_lines_to_ratatui_in(&note.lines, t);
                     render::render_footnote(
                         frame,
                         doc_area,
@@ -1902,6 +2025,8 @@ impl<'g> Reader<'g> {
             render::render_search_bar(frame, bottom_bar_area, &self.search, t);
         } else if tab.toc.nav.focused {
             render::render_toc_bar(frame, bottom_bar_area, tab.toc.nav.filter.is_some(), t);
+        } else if let Some((ref notice, _)) = self.notice {
+            render::render_notice_bar(frame, bottom_bar_area, notice, t);
         } else {
             render::render_bottom_bar(
                 frame,
@@ -1977,27 +2102,99 @@ fn run_inner(
     source: String,
     args: Args,
     graphics: &crate::graphics::Graphics,
+    notice: Option<crate::whats_new::Notice>,
 ) -> Result<AppExit> {
     let size = terminal.size()?;
     let mut reader = Reader::new(source, args, graphics, size.width);
+    reader.notice = notice.map(|n| (n, Instant::now()));
+    // Actions handled since the last frame was drawn (or found clean), and
+    // when that was.
+    let mut undrawn = 0usize;
+    let mut drawn_at = Instant::now();
+    // One of those actions may have moved what is on screen (the sidebar,
+    // another document, a resize). Mouse positions are read against where
+    // things were last drawn, so a mouse action waits for a frame.
+    let mut moved_layout = false;
     loop {
         if termination_requested() {
             return Ok(AppExit::Quit);
         }
-        let viewport_height = terminal.size()?.height.saturating_sub(3); // top + separator + bottom
-        let view = reader.update(terminal, viewport_height)?;
+        let view = reader.update(terminal.size()?);
 
-        if reader.dirty {
-            reader.draw(terminal, view)?;
+        // Input that is already waiting is handled before the next frame:
+        // a held key or a burst of wheel events costs one draw, not one
+        // each. Each action still sees the view measured after the one
+        // before it. Capped by count and by time, so neither a flood of
+        // input nor a run of slow actions (a held theme-picker key rebuilds
+        // the document each step) holds the screen still.
+        let catching_up = undrawn > 0
+            && undrawn < INPUT_BATCH
+            && drawn_at.elapsed() < INPUT_BATCH_TIME
+            && input::pending();
+        if !catching_up {
+            if reader.dirty {
+                reader.draw(terminal, view)?;
+            }
+            undrawn = 0;
+            drawn_at = Instant::now();
+            moved_layout = false;
         }
 
         // Handle input
-        if let Some(action) = input::poll_action(Duration::from_millis(50), reader.input_mode()) {
+        let timeout = if catching_up {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(50)
+        };
+        if let Some(action) = input::poll_action(timeout, reader.input_mode()) {
+            if moved_layout && is_pointer(&action) {
+                if reader.dirty {
+                    reader.draw(terminal, view)?;
+                }
+                undrawn = 0;
+                drawn_at = Instant::now();
+                moved_layout = false;
+            }
+            moved_layout |= !keeps_layout(&action);
             if let Some(exit) = reader.handle_action(action, terminal, view)? {
                 return Ok(exit);
             }
+            undrawn += 1;
         }
     }
+}
+
+/// Most actions handled from already-queued input before a frame is drawn.
+const INPUT_BATCH: usize = 64;
+
+/// Longest a batch of queued input goes on before a frame is drawn: about
+/// two frames at 60 Hz.
+const INPUT_BATCH_TIME: Duration = Duration::from_millis(33);
+
+/// An action whose meaning depends on where on the screen it happened.
+fn is_pointer(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::MouseDown(..)
+            | Action::MouseDrag(..)
+            | Action::MouseUp(..)
+            | Action::WheelUp(..)
+            | Action::WheelDown(..)
+    )
+}
+
+/// An action that leaves the sidebar and the document where they are on
+/// screen, so a mouse action after it may be read against the last frame.
+fn keeps_layout(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::None
+            | Action::ScrollUp(_)
+            | Action::ScrollDown(_)
+            | Action::WheelUp(..)
+            | Action::WheelDown(..)
+            | Action::MouseDrag(..)
+    )
 }
 
 /// Put `text` on the clipboard and return the message for the status bar.
@@ -2266,7 +2463,7 @@ fn reload_tab(
             .nth(nth)?;
         Some((h.line_index as isize + delta).max(0) as usize)
     });
-    let max_scroll = tab.ratatui_lines.len().saturating_sub(viewport);
+    let max_scroll = tab.styled_lines.len().saturating_sub(viewport);
     tab.scroll_offset = same_heading.unwrap_or(scroll).min(max_scroll);
     tab.toc.update_selection(tab.scroll_offset);
 }
@@ -2323,26 +2520,31 @@ fn note_text(note: &crate::layout::FootnoteSpec) -> String {
 }
 
 /// Label the footnote references on screen after the links, one hint per
-/// note, with the start of the note as its caption.
+/// note, with the start of the note as its caption. Returns how many notes
+/// were left without a letter, as [`collect_link_hints`] does for links.
 fn add_footnote_hints(
     hints: &mut Vec<LinkHint>,
     lines: &[crate::layout::StyledLine],
     notes: &[crate::layout::FootnoteSpec],
-) {
+) -> usize {
     let mut label = hints.last().map_or(b'a', |h| h.label as u8 + 1);
+    let mut unlabeled: Vec<&str> = Vec::new();
     for span in lines.iter().flat_map(|l| &l.spans) {
         let Some(name) = span.style.footnote.as_deref() else {
             continue;
         };
-        if label > b'z' {
-            break;
-        }
         if hints.iter().any(|h| h.footnote.as_deref() == Some(name)) {
             continue;
         }
         let Some(note) = notes.iter().find(|n| n.name == name) else {
             continue;
         };
+        if label > b'z' {
+            if !unlabeled.contains(&name) {
+                unlabeled.push(name);
+            }
+            continue;
+        }
         let text = note_text(note);
         let caption = text.split_whitespace().collect::<Vec<_>>().join(" ");
         hints.push(LinkHint {
@@ -2353,6 +2555,7 @@ fn add_footnote_hints(
         });
         label += 1;
     }
+    unlabeled.len()
 }
 
 /// Scroll to heading `i` of the TOC, framed the way `n`/`N` frame a heading,
@@ -2361,7 +2564,7 @@ fn jump_to_heading(tab: &mut Tab, nav: &mut NavHistory, i: usize, viewport: usiz
     let Some(h) = tab.toc.headings.get(i) else {
         return;
     };
-    let max_scroll = tab.ratatui_lines.len().saturating_sub(viewport);
+    let max_scroll = tab.styled_lines.len().saturating_sub(viewport);
     let line = h.line_index.saturating_sub(1).min(max_scroll);
     if line != tab.scroll_offset {
         nav.record(NavEntry::of(tab));
@@ -2371,7 +2574,7 @@ fn jump_to_heading(tab: &mut Tab, nav: &mut NavHistory, i: usize, viewport: usiz
     // still the one the reader asked for.
     tab.toc.pinned = Some((i, line));
     tab.toc
-        .update_selection_in(line, viewport, tab.ratatui_lines.len());
+        .update_selection_in(line, viewport, tab.styled_lines.len());
 }
 
 /// The markdown source of the section the viewport currently starts in, plus a
@@ -2424,12 +2627,19 @@ fn is_local_file(input: &str) -> bool {
 ///
 /// Each hint carries the link's caption: the text of its consecutive spans,
 /// continued across a line wrap when the next line opens with the same link.
-fn collect_link_hints(lines: &[crate::layout::StyledLine]) -> Vec<LinkHint> {
+///
+/// Only the letters `a`..`z` can label a link, so a screen with more
+/// distinct links than that has some left over. The second value counts
+/// them, so the reader can be told instead of finding a link they can click
+/// but not select.
+fn collect_link_hints(lines: &[crate::layout::StyledLine]) -> (Vec<LinkHint>, usize) {
     let mut hints: Vec<LinkHint> = Vec::new();
     let mut labels = b'a';
+    // Distinct destinations that found no letter.
+    let mut unlabeled: Vec<&str> = Vec::new();
     // The hint whose link ran to the end of the previous line, if any.
     let mut open_at_eol: Option<usize> = None;
-    'lines: for line in lines {
+    for line in lines {
         let carried = open_at_eol.take();
         // The hint the current run of link spans feeds, and its URL.
         let mut current: Option<(usize, &str)> = None;
@@ -2461,7 +2671,11 @@ fn collect_link_hints(lines: &[crate::layout::StyledLine]) -> Vec<LinkHint> {
                 // Already labeled; this repeat contributes no caption.
                 current = None;
             } else if labels > b'z' {
-                break 'lines;
+                // Out of letters: keep reading, only to count what is left.
+                if !unlabeled.contains(&url) {
+                    unlabeled.push(url);
+                }
+                current = None;
             } else {
                 hints.push(LinkHint {
                     label: labels as char,
@@ -2480,7 +2694,7 @@ fn collect_link_hints(lines: &[crate::layout::StyledLine]) -> Vec<LinkHint> {
     for hint in &mut hints {
         hint.caption = link_caption(&hint.caption, &hint.url);
     }
-    hints
+    (hints, unlabeled.len())
 }
 
 /// Collapse whitespace in a raw link caption, and drop it when it only
@@ -2688,7 +2902,7 @@ fn find_heading<'a>(texts: impl IntoIterator<Item = &'a str>, fragment: &str) ->
 fn heading_scroll(tab: &Tab, fragment: &str, viewport: usize) -> Option<usize> {
     let anchors = &tab.anchors;
     let i = find_heading(anchors.iter().map(|(text, _)| text.as_str()), fragment)?;
-    let max_scroll = tab.ratatui_lines.len().saturating_sub(viewport);
+    let max_scroll = tab.styled_lines.len().saturating_sub(viewport);
     Some(anchors[i].1.saturating_sub(1).min(max_scroll))
 }
 
@@ -2730,7 +2944,7 @@ fn restore_nav_entry(
     }
     tab.scroll_offset = entry
         .scroll_offset
-        .min(tab.ratatui_lines.len().saturating_sub(1));
+        .min(tab.styled_lines.len().saturating_sub(1));
 }
 
 /// Load another document into `tab`. The TOC stays open or closed as the
@@ -2847,8 +3061,10 @@ fn build_tab(
     let stripped =
         crate::parser::display_math::fence(&frontmatter::prepare(&source, args.frontmatter));
 
-    // Pre-process wikilinks before parsing
-    let content = crate::wikilink::process_wikilinks(&stripped);
+    // Pre-process wikilinks before parsing; the first definition of a
+    // footnote wins, as on GitHub (the line count is kept).
+    let content =
+        crate::wikilink::process_wikilinks(&crate::parser::footnotes::keep_first(&stripped));
     // Source line = content line + offset. Only the head of the document
     // changes: stripping removes whole lines, and the metadata box usually
     // keeps the line count. If the parsed text has MORE lines than the source
@@ -2923,24 +3139,6 @@ fn build_tab(
             }
         })
         .collect();
-    let ratatui_lines = render::styled_lines_to_ratatui(&styled_lines, &args.theme);
-    // Per-span, joined with a separator no typed query can contain, and
-    // lowercased char-by-char — the same algorithm the highlighter uses. A
-    // query that straddled a span boundary used to count as a match that
-    // nothing highlighted; now count and highlight agree by construction.
-    let lowered: Vec<String> = styled_lines
-        .iter()
-        .map(|line| {
-            let mut joined = String::new();
-            for (i, span) in line.spans.iter().enumerate() {
-                if i > 0 {
-                    joined.push('\u{1}');
-                }
-                joined.extend(span.text.chars().flat_map(char::to_lowercase));
-            }
-            joined
-        })
-        .collect();
 
     let (word_count, reading_time) = stats::document_stats(&content);
 
@@ -2975,11 +3173,10 @@ fn build_tab(
         content,
         line_offset,
         styled_lines,
-        ratatui_lines,
         plain,
         code_blocks,
         footnotes,
-        lowered,
+        lowered: std::cell::OnceCell::new(),
         scroll_offset: 0,
         toc,
         anchors,
@@ -3033,7 +3230,7 @@ mod link_hint_tests {
             link("ink docs", "https://example.com/docs", false),
             text(" for more."),
         ])];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(
             rows(&hints),
             vec![('a', "ink docs", "https://example.com/docs")]
@@ -3047,7 +3244,7 @@ mod link_hint_tests {
             link("bold", "https://e.com", true),
             link(" part", "https://e.com", false),
         ])];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(rows(&hints), vec![('a', "the bold part", "https://e.com")]);
     }
 
@@ -3064,7 +3261,7 @@ mod link_hint_tests {
                 text(" and more"),
             ]),
         ];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(rows(&hints), vec![('a', "ink docs", "https://e.com/docs")]);
     }
 
@@ -3074,7 +3271,7 @@ mod link_hint_tests {
             line(vec![link("first", "https://e.com", false)]),
             line(vec![text("x "), link("again", "https://e.com", false)]),
         ];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(rows(&hints), vec![('a', "first", "https://e.com")]);
     }
 
@@ -3085,7 +3282,7 @@ mod link_hint_tests {
             text(" "),
             link("b", "https://e.com", false),
         ])];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(rows(&hints), vec![('a', "a", "https://e.com")]);
     }
 
@@ -3096,7 +3293,7 @@ mod link_hint_tests {
             text(" and "),
             link("me@x.y", "mailto:me@x.y", false),
         ])];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(
             rows(&hints),
             vec![('a', "", "https://x.y"), ('b', "", "mailto:me@x.y")]
@@ -3113,7 +3310,7 @@ mod link_hint_tests {
             ]),
             line(vec![link("uno", "https://a", false)]),
         ];
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(
             rows(&hints),
             vec![('a', "one", "https://a"), ('b', "two", "https://b")]
@@ -3125,9 +3322,62 @@ mod link_hint_tests {
         let lines: Vec<StyledLine> = (0..30)
             .map(|i| line(vec![link("x", &format!("https://e.com/{i}"), false)]))
             .collect();
-        let hints = collect_link_hints(&lines);
+        let (hints, unlabeled) = collect_link_hints(&lines);
         assert_eq!(hints.len(), 26);
         assert_eq!(hints.last().map(|h| h.label), Some('z'));
+        // Issue #65: the other four are clickable but have no letter, and
+        // the overlay must be able to say so.
+        assert_eq!(unlabeled, 4);
+    }
+
+    #[test]
+    fn footnotes_past_z_are_counted_once_per_note() {
+        let mut lines: Vec<StyledLine> = (0..25)
+            .map(|i| line(vec![link("x", &format!("https://e.com/{i}"), false)]))
+            .collect();
+        let note_ref = |name: &str| StyledSpan {
+            text: "[1]".to_string(),
+            style: SpanStyle {
+                footnote: Some(name.to_string()),
+                ..Default::default()
+            },
+        };
+        // `n1` takes `z`; `n2` is shown twice and `n3` once, both past it.
+        for name in ["n1", "n2", "n2", "n3"] {
+            lines.push(line(vec![note_ref(name)]));
+        }
+        let notes: Vec<crate::layout::FootnoteSpec> = ["n1", "n2", "n3"]
+            .iter()
+            .map(|n| crate::layout::FootnoteSpec {
+                name: n.to_string(),
+                lines: vec![line(vec![text("a note")])],
+            })
+            .collect();
+        let (mut hints, links_left) = collect_link_hints(&lines);
+        let notes_left = add_footnote_hints(&mut hints, &lines, &notes);
+        assert_eq!(links_left, 0);
+        assert_eq!(hints.last().map(|h| h.label), Some('z'));
+        assert_eq!(notes_left, 2);
+    }
+
+    #[test]
+    fn links_past_z_are_counted_once_per_destination() {
+        let mut lines: Vec<StyledLine> = (0..26)
+            .map(|i| line(vec![link("x", &format!("https://e.com/{i}"), false)]))
+            .collect();
+        // Two links past `z`, one of them shown twice, and a repeat of a
+        // labeled one, which needs no letter of its own.
+        for url in [
+            "https://e.com/a",
+            "https://e.com/b",
+            "https://e.com/a",
+            "https://e.com/3",
+        ] {
+            lines.push(line(vec![link("y", url, false)]));
+        }
+        let (hints, unlabeled) = collect_link_hints(&lines);
+        assert_eq!(hints.len(), 26);
+        assert_eq!(unlabeled, 2);
     }
 
     #[test]
@@ -3148,7 +3398,7 @@ mod link_hint_tests {
             None,
         )
         .lines;
-        let hints = collect_link_hints(&lines);
+        let (hints, _) = collect_link_hints(&lines);
         assert_eq!(
             rows(&hints),
             vec![
@@ -3190,11 +3440,10 @@ mod section_tests {
             content: content.into(),
             line_offset: Some(0),
             styled_lines: Vec::new(),
-            ratatui_lines: Vec::new(),
             plain,
             code_blocks: Vec::new(),
             footnotes: Vec::new(),
-            lowered: Vec::new(),
+            lowered: std::cell::OnceCell::new(),
             scroll_offset: scroll,
             toc,
             anchors,
@@ -3371,6 +3620,43 @@ mod section_tests {
         build_tab(src, "t.md", &test_args(), 80, 0, &graphics)
     }
 
+    /// Frames reuse the resolved theme until its name or generation changes.
+    #[test]
+    fn the_drawing_theme_is_resolved_again_only_when_it_changes() {
+        let graphics = crate::graphics::Graphics::halfblocks();
+        let mut r = Reader::new("# Title\n".to_string(), test_args(), &graphics, 80);
+        let dark = r.theme();
+        assert_eq!(dark.name, "dark");
+        assert!(std::rc::Rc::ptr_eq(&dark, &r.theme()), "nothing changed");
+        r.args.theme = "light".to_string();
+        r.theme_gen += 1;
+        let light = r.theme();
+        assert_eq!(light.name, "light");
+        // Same name, new generation (the picker came back to it): resolved
+        // again, so an edited theme file is read.
+        r.theme_gen += 1;
+        assert!(!std::rc::Rc::ptr_eq(&light, &r.theme()));
+    }
+
+    /// The search index is built by the first search, not with the tab,
+    /// and finds what the document shows.
+    #[test]
+    fn the_search_index_is_built_on_the_first_search() {
+        let t = built("# Title\n\nSome **Bold** text\n\nother line\n");
+        let mut search = SearchState::new();
+        rescan(&mut search, &t);
+        assert!(t.lowered.get().is_none(), "built without a query");
+        search.query = "bold text".to_string();
+        rescan(&mut search, &t);
+        assert!(t.lowered.get().is_some());
+        // "Bold" and " text" are separate spans: no match across them.
+        assert!(search.matches.is_empty());
+        search.query = "some".to_string();
+        rescan(&mut search, &t);
+        assert_eq!(search.matches.len(), 1);
+        assert!(t.plain[search.matches[0].line_index].contains("Some"));
+    }
+
     /// The display line `#fragment` scrolls to, or `None`.
     fn anchor_line(t: &Tab, fragment: &str) -> Option<usize> {
         let i = find_heading(t.anchors.iter().map(|(a, _)| a.as_str()), fragment)?;
@@ -3490,7 +3776,7 @@ mod section_tests {
     #[test]
     fn anchor_scroll_lands_like_heading_jumps() {
         let mut t = tab(DOC, HEADINGS, 0);
-        t.ratatui_lines = vec![Line::default(); 40];
+        t.styled_lines = vec![crate::layout::StyledLine::empty(); 40];
         assert_eq!(heading_scroll(&t, "beta", 10), Some(19));
         assert_eq!(heading_scroll(&t, "alpha-sub", 10), Some(13));
         // Clamped so the last screen stays full.
@@ -3706,7 +3992,7 @@ mod section_tests {
             );
             assert!(t.toc.visible && t.toc.nav.focused, "{anchor:?}");
             assert_eq!(t.built_width, effective_width(120, true), "{anchor:?}");
-            let len = t.ratatui_lines.len();
+            let len = t.styled_lines.len();
             assert!(len > viewport);
             assert_eq!(t.scroll_offset, len - viewport, "{anchor:?}");
             assert_eq!(
@@ -3722,7 +4008,7 @@ mod section_tests {
         t.scroll_offset = usize::MAX / 2;
         rebuild_tab(&mut t, &args, 200, viewport, 0, &graphics);
         assert_eq!(t.mtime, mtime);
-        assert_eq!(t.scroll_offset, t.ratatui_lines.len() - viewport);
+        assert_eq!(t.scroll_offset, t.styled_lines.len() - viewport);
         // Keep-offset ignores headings moving; re-anchoring follows them.
         let shifted = format!("# New\n\nadded\n\n{doc}");
         let at_h20 = |t: Tab| scrolled_to(t, "H20");
@@ -3788,7 +4074,7 @@ mod section_tests {
     #[test]
     fn a_toc_jump_is_recorded_in_history_and_marks_the_heading() {
         let mut t = tab(DOC, HEADINGS, 0);
-        t.ratatui_lines = vec![Line::default(); 40];
+        t.styled_lines = vec![crate::layout::StyledLine::empty(); 40];
         let mut nav = NavHistory::default();
         jump_to_heading(&mut t, &mut nav, 3, 10);
         assert_eq!(t.scroll_offset, 19);

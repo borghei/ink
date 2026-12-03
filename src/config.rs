@@ -29,6 +29,9 @@ pub struct BehaviorConfig {
     /// Draw borders, bullets and markers with 7-bit ASCII. Unset: automatic
     /// (on for the Linux console and non-UTF-8 locales).
     pub ascii: Option<bool>,
+    /// When false, the reader does not say what's new after an update.
+    /// Default true.
+    pub update_notice: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -218,6 +221,7 @@ pub fn parse_config(content: &str, path: &str) -> ConfigLoad {
             mouse_capture: w.take(&mut t, "behavior.", "mouse_capture"),
             clipboard: w.take(&mut t, "behavior.", "clipboard"),
             ascii: w.take(&mut t, "behavior.", "ascii"),
+            update_notice: w.take(&mut t, "behavior.", "update_notice"),
         });
         w.unknown(&t, "behavior.");
     }
@@ -387,12 +391,14 @@ mod tests {
         let load = parse_config(crate::cli::STARTER_CONFIG, "c");
         assert!(load.warnings.is_empty(), "{:?}", load.warnings);
         let load = parse_config(
-            "width = 90\nspacing = \"relaxed\"\n[behavior]\nclipboard = \"off\"\n\
+            "width = 90\nspacing = \"relaxed\"\n[behavior]\nclipboard = \"off\"\nupdate_notice = false\n\
              [keybindings.bindings]\ntoggle_toc = [\"ctrl-t\"]\n",
             "c",
         );
         assert!(load.warnings.is_empty(), "{:?}", load.warnings);
-        assert_eq!(load.config.unwrap().width, Some(Width::Columns(90)));
+        let cfg = load.config.unwrap();
+        assert_eq!(cfg.width, Some(Width::Columns(90)));
+        assert_eq!(cfg.behavior.unwrap().update_notice, Some(false));
     }
 
     #[test]

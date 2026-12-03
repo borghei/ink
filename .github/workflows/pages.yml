@@ -3,7 +3,10 @@ name: Deploy GitHub Pages
 on:
   push:
     branches: [main]
-    paths: [docs/**]
+    paths:
+      - docs/**
+      - CHANGELOG.md
+      - .github/scripts/changelog_page.py
 
 permissions:
   contents: read
@@ -23,6 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      # changelog.html is built from CHANGELOG.md here and never committed.
+      - run: python3 .github/scripts/changelog_page.py CHANGELOG.md docs/changelog.html
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs

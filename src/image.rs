@@ -11,7 +11,8 @@ const MAX_IMAGE_HEIGHT: u32 = 24; // Each row = 2 pixel rows with half-blocks
 
 /// SVGs are vectors, so pick a rasterization size: scale the document up so
 /// its longest side is about this many pixels (small SVGs stay crisp when the
-/// terminal scales them), never below the document's natural size.
+/// terminal scales them), never below the document's natural size unless that
+/// is over [`SVG_RASTER_MAX_PX`].
 const SVG_RASTER_TARGET_PX: f32 = 1024.0;
 /// Hard cap per side on the rasterized pixmap (memory bound: 4096² RGBA = 64 MiB).
 const SVG_RASTER_MAX_PX: u32 = 4096;
@@ -245,7 +246,14 @@ fn rasterize_svg(
     if size.width() <= 0.0 || size.height() <= 0.0 {
         return None;
     }
-    let scale = (SVG_RASTER_TARGET_PX / size.width().max(size.height())).max(1.0);
+    // Scaled down to fit the cap when the document is bigger than it: kept at
+    // its natural size, a 10000-unit-wide SVG was cropped to its top-left
+    // corner, and its filters were computed over the whole canvas (a large
+    // blur took tens of seconds and gigabytes).
+    let longest = size.width().max(size.height());
+    let scale = (SVG_RASTER_TARGET_PX / longest)
+        .max(1.0)
+        .min(SVG_RASTER_MAX_PX as f32 / longest);
     let w = ((size.width() * scale).round() as u32).clamp(1, SVG_RASTER_MAX_PX);
     let h = ((size.height() * scale).round() as u32).clamp(1, SVG_RASTER_MAX_PX);
     let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
@@ -613,6 +621,22 @@ mod tests {
         // A pixel outside the rect is fully transparent.
         let p = img.get_pixel(5, 5);
         assert_eq!(p[3], 0);
+    }
+
+    #[test]
+    fn a_huge_svg_is_scaled_down_whole_instead_of_cropped() {
+        // 10000 x 1000: blue on the left half, red on the right.
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10000" height="1000">
+            <rect x="0" y="0" width="5000" height="1000" fill="#0000ff"/>
+            <rect x="5000" y="0" width="5000" height="1000" fill="#ff0000"/>
+        </svg>"##;
+        let img = rasterize_svg(svg.as_bytes(), None, None).expect("svg should rasterize");
+        let (w, h) = img.dimensions();
+        assert_eq!((w, h), (SVG_RASTER_MAX_PX, 410));
+        let left = img.get_pixel(w / 4, h / 2);
+        let right = img.get_pixel(w * 3 / 4, h / 2);
+        assert_eq!((left[0], left[2]), (0, 255), "left half not blue");
+        assert_eq!((right[0], right[2]), (255, 0), "right half missing");
     }
 
     #[test]

@@ -31,7 +31,11 @@ fn backoff(attempt: u32) -> Duration {
 }
 ```
 
-Worst-case wait after $n$ retries is $\sum_{k=0}^{n} 100 \cdot 2^k$ ms.
+Worst-case wait after $n$ retries, and the mean per attempt, in ms:
+
+$$
+T(n) = \sum_{k=0}^{n} 100 \cdot 2^k \qquad \bar{T} = \frac{T(n)}{n+1}
+$$
 
 ## Rollout
 
