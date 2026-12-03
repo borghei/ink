@@ -720,7 +720,14 @@ fn layout_display_math(latex: &str, ctx: &LayoutContext, lines: &mut Vec<StyledL
         ..Default::default()
     };
     let room = ctx.width.saturating_sub(INDENT).max(1);
-    for row in math::render_display(latex, crate::glyphs::current().ascii) {
+    let ascii = crate::glyphs::current().ascii;
+    let mut rows = math::render_display(latex, ascii);
+    // A 2-D formula cut row by row would interleave numerator, bar and
+    // denominator: when it is too wide, use the one-line forms, which wrap.
+    if rows.len() > 1 && rows.iter().any(|r| r.width() > room) {
+        rows = math::render_display_flat(latex, ascii);
+    }
+    for row in rows {
         for part in split_by_width(&row, room) {
             let mut line = StyledLine::new();
             ctx.add_margin(&mut line);
