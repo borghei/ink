@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 /// returns bytes to "type" back (query answers or keys), or nothing.
 struct Session {
     output: Vec<u8>,
+    /// The web links ink handed to the OS to open (see `INK_OPEN_LOG`).
+    opened: Vec<String>,
 }
 
 /// What the scripted terminal does next: type bytes, or change its size
@@ -42,11 +44,14 @@ fn run_in_pty_ctl(
     // An `ink/` directory makes ink use this config instead of the
     // developer's real one.
     let config_home = config_home(QUIET);
+    // Links a test follows are written here, never opened in a browser.
+    let opened = config_home.path().join("opened-urls");
 
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ink"));
     cmd.args(args)
         .env("TERM", "xterm-256color")
         .env("XDG_CONFIG_HOME", config_home.path())
+        .env("INK_OPEN_LOG", &opened)
         .env_remove("COLORFGBG")
         .env_remove("TMUX")
         .env_remove("STY")
@@ -113,7 +118,12 @@ fn run_in_pty_ctl(
     }
     let _ = child.kill();
     let _ = child.wait();
-    Session { output }
+    let opened = std::fs::read_to_string(&opened)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    Session { output, opened }
 }
 
 /// The config every test starts from: no "what's new" notice, which a fresh
@@ -633,8 +643,14 @@ fn the_toc_takes_focus_filters_and_jumps() {
     // Focused: the sidebar opened and its key reminder (the filtering one,
     // after `/`) replaced the status bar.
     let text = String::from_utf8_lossy(before);
-    assert!(text.contains("Contents"), "sidebar did not open");
-    assert!(text.contains("to filter"), "no TOC key reminder");
+    assert!(
+        shown_between(&s.output, marks[0], marks[2], "Contents"),
+        "sidebar did not open"
+    );
+    assert!(
+        shown_between(&s.output, marks[1], marks[2], "type to filter"),
+        "no TOC key reminder: {text}"
+    );
     // The cursor is reverse video, which reads without colour.
     assert!(contains(before, b"7m"), "no reverse-video cursor");
     assert!(!contains(before, b"ARRIVED"));
@@ -842,9 +858,17 @@ fn the_link_hint_overlay_lists_a_link_inside_a_table() {
     let at = *marks.borrow().first().expect("f not sent");
     assert!(!contains(&s.output[..at], b"table-only-target"));
     let after = String::from_utf8_lossy(&s.output[at..]);
-    assert!(after.contains("Follow link"), "no hint overlay: {after}");
     assert!(
-        after.contains("https://e.com/table-only-target"),
+        shown_between(&s.output, at, s.output.len(), "Follow link"),
+        "no hint overlay: {after}"
+    );
+    assert!(
+        shown_between(
+            &s.output,
+            at,
+            s.output.len(),
+            "https://e.com/table-only-target"
+        ),
         "table link missing from the overlay: {after}"
     );
 }
@@ -859,13 +883,119 @@ fn the_link_hint_overlay_says_when_links_are_left_without_a_letter() {
         body.push_str(&format!("- [item {i}](https://e.com/{i})\n"));
     }
     let doc = md_file(&body);
-    let (out, m) = run_steps(&[], &[doc.path()], &[], keys(&[b"f"]));
-    let after = String::from_utf8_lossy(&out[m[0]..]);
-    assert!(after.contains("Follow link"), "no hint overlay: {after}");
+    // Esc closes the hints: the `q` that ends the run would otherwise pick
+    // the link lettered `q`.
+    let marks = Marks::default();
+    let args = reader_args(doc.path());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let s = run_in_pty(
+        &args,
+        &[],
+        type_steps(vec![b"f".to_vec(), b"\x1b".to_vec()], Marks::clone(&marks)),
+    );
+    let m = marks.borrow();
+    assert_eq!(m.len(), 2, "steps not all sent");
+    let after = String::from_utf8_lossy(&s.output[m[0]..m[1]]);
     assert!(
-        after.contains("has no letter"),
+        shown_between(&s.output, m[0], m[1], "Follow link"),
+        "no hint overlay: {after}"
+    );
+    assert!(
+        shown_between(&s.output, m[0], m[1], "has no letter"),
         "nothing said about the unlabeled links: {after}"
     );
+    assert_eq!(s.opened, Vec::<String>::new(), "a link was followed");
+}
+
+/// Whether `needle` was on the screen at the end of any frame drawn between
+/// output offsets `from` and `to`. ratatui writes only the cells that
+/// changed, skipping the rest with cursor moves, so text on the terminal is
+/// not always one run of bytes in the output ("to filter" can be written as
+/// "to", a move, "filter" when the cell between held a space already).
+/// The output is replayed onto a grid (cursor moves, erases and text;
+/// styles ignored) and each frame, which ratatui ends by hiding the cursor,
+/// is checked as the screen shows it.
+fn shown_between(out: &[u8], from: usize, to: usize, needle: &str) -> bool {
+    let text = String::from_utf8_lossy(&out[..to.min(out.len())]);
+    let (rows, cols) = (80, 400);
+    let mut grid = vec![vec![' '; cols]; rows];
+    let (mut r, mut c) = (0usize, 0usize);
+    let shows = |grid: &Vec<Vec<char>>| {
+        grid.iter()
+            .any(|row| row.iter().collect::<String>().contains(needle))
+    };
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '\x1b' => match chars.next() {
+                Some((_, '[')) => {
+                    let mut params = String::new();
+                    let mut fin = ' ';
+                    for (_, p) in chars.by_ref() {
+                        if ('\x40'..='\x7e').contains(&p) {
+                            fin = p;
+                            break;
+                        }
+                        params.push(p);
+                    }
+                    let nums: Vec<usize> = params
+                        .trim_start_matches(['?', '<', '>', '='])
+                        .split(';')
+                        .map(|n| n.parse().unwrap_or(0))
+                        .collect();
+                    let n = |i: usize| nums.get(i).copied().filter(|&v| v > 0).unwrap_or(1);
+                    match fin {
+                        'H' | 'f' => (r, c) = ((n(0) - 1).min(rows - 1), (n(1) - 1).min(cols - 1)),
+                        'C' => c = (c + n(0)).min(cols - 1),
+                        'D' => c = c.saturating_sub(n(0)),
+                        'A' => r = r.saturating_sub(n(0)),
+                        'B' => r = (r + n(0)).min(rows - 1),
+                        'G' => c = (n(0) - 1).min(cols - 1),
+                        'J' => grid.iter_mut().for_each(|row| row.fill(' ')),
+                        'K' => grid[r][c..].fill(' '),
+                        'l' if params == "?25" && at >= from && shows(&grid) => return true,
+                        _ => {}
+                    }
+                }
+                // OSC (title, hyperlink, clipboard): up to BEL or ST.
+                Some((_, ']')) => {
+                    while let Some((_, p)) = chars.next() {
+                        if p == '\x07' || (p == '\x1b' && chars.next().is_some()) {
+                            break;
+                        }
+                    }
+                }
+                Some((_, '(' | ')')) => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\r' => c = 0,
+            '\n' => r = (r + 1).min(rows - 1),
+            ch if ch < ' ' => {}
+            ch => {
+                grid[r][c] = ch;
+                c = (c + 1).min(cols - 1);
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn the_screen_replay_reads_text_a_redraw_wrote_in_pieces() {
+    // A frame shows "to-filter"; the next writes only the changed cell. The
+    // screen reads "to filter", the bytes never do.
+    let first = b"\x1b[2J\x1b[5;1Hto-filter\x1b[?25l".to_vec();
+    let mut out = first.clone();
+    out.extend_from_slice(b"\x1b[5;3H \x1b[?25l");
+    assert!(!contains(&out, b"to filter"));
+    assert!(shown_between(&out, first.len(), out.len(), "to filter"));
+    assert!(!shown_between(&out, 0, first.len(), "to filter"));
+    // OSC sequences and styles are not text.
+    let osc = b"\x1b]8;;https://x\x1b\\\x1b[1mlink\x1b[0m\x1b]8;;\x1b\\\x1b[?25l";
+    assert!(shown_between(osc, 0, osc.len(), "link"));
+    assert!(!shown_between(osc, 0, osc.len(), "https"));
 }
 
 /// Index of the first `needle` at or after `from`.
@@ -1217,7 +1347,12 @@ fn c_labels_code_blocks_and_a_letter_copies_one() {
         contains(after, b"\x1b]52;c;ZWNobyBDT0RFLUNPUElFRA==\x07"),
         "no OSC 52 copy of the block"
     );
-    assert!(String::from_utf8_lossy(after).contains("copied code block (bash)"));
+    assert!(shown_between(
+        &out,
+        m[1],
+        out.len(),
+        "copied code block (bash)"
+    ));
 }
 
 #[test]
@@ -1245,8 +1380,8 @@ fn the_link_hint_overlay_copies_a_url_after_y() {
         &[("XDG_CONFIG_HOME", config.path().to_str().unwrap())],
         steps,
     );
-    assert!(String::from_utf8_lossy(&out[m[0]..m[1]]).contains("Follow link"));
-    assert!(String::from_utf8_lossy(&out[m[1]..m[2]]).contains("link URL"));
+    assert!(shown_between(&out, m[0], m[1], "Follow link"));
+    assert!(shown_between(&out, m[1], m[2], "link URL"));
     let after = &out[m[2]..];
     assert!(contains(after, b"\x1b]52;c;I3RhcmdldC1oZWFkaW5n\x07"));
     assert!(!contains(after, b"ARRIVED"), "copying followed the link");
@@ -1285,9 +1420,12 @@ fn each_link_hint_overlay_starts_out_following_links() {
     let doc = long_doc_with_anchor_link();
     let steps = keys(&[b"f", b"Y", b"\x1b", b"f"]);
     let (out, m) = run_steps(&[], &[doc.path()], &[], steps);
-    assert!(String::from_utf8_lossy(&out[m[1]..m[2]]).contains("link URL"));
+    assert!(shown_between(&out, m[1], m[2], "link URL"));
     let again = String::from_utf8_lossy(&out[m[3]..]);
-    assert!(again.contains("Follow link"), "second f: {again}");
+    assert!(
+        shown_between(&out, m[3], out.len(), "Follow link"),
+        "second f: {again}"
+    );
     assert!(
         !again.contains("Copy link URL"),
         "second f still copies: {again}"
