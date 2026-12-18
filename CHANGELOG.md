@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **The terminal's tab title names the document.** It read `ink` whatever was open. It now reads `README.md — ink` for the open tab and follows `Tab` / `Shift+Tab`, and the file browser shows its folder. A URL shows the last part of its path; standard input stays `ink`. Control characters in a file name never reach the terminal. The terminal's own title is saved on start and put back on exit and while `$EDITOR` runs.
+
 ## 0.16.0 — 2026-12-03
 
 ### Added

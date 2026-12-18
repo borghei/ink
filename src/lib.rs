@@ -21,6 +21,7 @@ pub mod selection;
 pub mod slides;
 pub mod stats;
 pub mod theme;
+pub mod title;
 pub mod toc;
 pub mod watch;
 pub mod whats_new;

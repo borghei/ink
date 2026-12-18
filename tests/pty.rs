@@ -365,6 +365,45 @@ fn no_mouse_also_applies_to_the_file_browser() {
     }
 }
 
+/// Where `needle` first starts in `hay`.
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+const TITLE_PUSH: &[u8] = b"\x1b[22;0t";
+const TITLE_POP: &[u8] = b"\x1b[23;0t";
+
+/// The reader names the file in the terminal's title, between saving the
+/// terminal's own title and putting it back on exit.
+#[test]
+fn the_reader_puts_the_file_name_in_the_title() {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/test.md");
+    let s = run_in_pty(
+        &["--theme", "dark", "--image-protocol", "halfblocks", fixture],
+        &[],
+        quit_when_up(),
+    );
+    let push = find(&s.output, TITLE_PUSH).expect("title not saved");
+    let title = find(&s.output, "\x1b]0;test.md — ink\x07".as_bytes()).expect("no title");
+    let pop = find(&s.output, TITLE_POP).expect("title not restored");
+    assert!(push < title && title < pop, "{push} {title} {pop}");
+}
+
+#[test]
+fn the_file_browser_puts_the_directory_in_the_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = dir.path().join("my-notes");
+    std::fs::create_dir(&docs).unwrap();
+    std::fs::write(docs.join("a.md"), "# a\n").unwrap();
+    let s = run_in_pty(
+        &["--theme", "dark", docs.to_str().unwrap()],
+        &[],
+        quit_when_up(),
+    );
+    assert!(contains(&s.output, "\x1b]0;my-notes/ — ink\x07".as_bytes()));
+    assert!(contains(&s.output, TITLE_POP));
+}
+
 /// Any extended (256 / 24-bit) colour selection in the output?
 /// The parameter lists of every SGR (`CSI … m`) sequence in the output.
 fn sgr_params(out: &[u8]) -> Vec<Vec<u16>> {

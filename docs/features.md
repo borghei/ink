@@ -201,6 +201,8 @@ Open several files and each gets a tab. `Tab` and `Shift+Tab` switch between the
 
 Run `ink` with no arguments, or point it at a folder, and you get a file picker listing every `.md` file, with filtering and keyboard navigation. Opening a file from the browser exits back to the shell when you quit. `Shift+B` returns to the browser, or set `browser_loop = true` to come back every time.
 
+The terminal's window or tab title names what is on screen: `README.md — ink` for the open tab, `notes/ — ink` in the file browser. ink saves the terminal's own title when it starts and puts it back when it exits, on terminals that keep a title stack (xterm, kitty, WezTerm, foot, Ghostty and most others).
+
 ## Watch mode
 
 ```bash
