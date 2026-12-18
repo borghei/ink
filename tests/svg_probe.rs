@@ -23,12 +23,12 @@ fn transparent_regions_composite_over_theme_background() {
     // Light-theme backdrop: the fully transparent corner must be white.
     let lines = render_halfblock(&img, 40, 0, (255, 255, 255)).unwrap();
     let corner = &lines[1].spans[0];
-    assert_eq!(corner.style.bg.as_deref(), Some("#ffffff"));
-    assert_eq!(corner.style.fg.as_deref(), Some("#ffffff"));
+    assert_eq!(corner.style.bg, Some(ink_md::theme::parse_color("#ffffff")));
+    assert_eq!(corner.style.fg, Some(ink_md::theme::parse_color("#ffffff")));
     // Dark-theme backdrop: same corner is the dark color, not hardcoded black.
     let lines = render_halfblock(&img, 40, 0, (30, 30, 46)).unwrap();
     let corner = &lines[1].spans[0];
-    assert_eq!(corner.style.bg.as_deref(), Some("#1e1e2e"));
+    assert_eq!(corner.style.bg, Some(ink_md::theme::parse_color("#1e1e2e")));
 }
 
 // `currentColor` icons (octicons, simple-icons) must take the theme

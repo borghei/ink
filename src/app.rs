@@ -3323,7 +3323,7 @@ mod link_hint_tests {
             style: SpanStyle {
                 underline: true,
                 bold,
-                link_url: Some(url.to_string()),
+                link_url: Some(url.into()),
                 ..Default::default()
             },
         }
@@ -3455,7 +3455,7 @@ mod link_hint_tests {
         let note_ref = |name: &str| StyledSpan {
             text: "[1]".to_string(),
             style: SpanStyle {
-                footnote: Some(name.to_string()),
+                footnote: Some(name.into()),
                 ..Default::default()
             },
         };
@@ -3875,7 +3875,7 @@ mod section_tests {
             .styled_lines
             .iter()
             .flat_map(|l| &l.spans)
-            .filter_map(|s| s.style.link_url.clone())
+            .filter_map(|s| s.style.link_url.as_deref().map(str::to_string))
             .collect();
         assert_eq!(urls, ["#My Section"]);
         assert!(is_followable_local(&urls[0]));

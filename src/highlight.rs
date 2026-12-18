@@ -59,13 +59,14 @@ const DEFAULT: Color = Color {
     a: 1,
 };
 
-/// The theme-colour string for a highlighted token: `ansi:N`, `None` for the
-/// default colour (the caller falls back to the theme's text colour), or hex.
-pub fn token_color(c: Color) -> Option<String> {
+/// The theme colour for a highlighted token: a palette slot, `None` for the
+/// default colour (the caller falls back to the theme's text colour), or RGB.
+pub fn token_color(c: Color) -> Option<crate::theme::ColorSpec> {
+    use crate::theme::ColorSpec;
     match c.a {
-        0 => Some(format!("ansi:{}", c.r & 15)),
+        0 => Some(ColorSpec::Ansi(c.r & 15)),
         1 => None,
-        _ => Some(format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)),
+        _ => Some(ColorSpec::Rgb(c.r, c.g, c.b)),
     }
 }
 
@@ -603,6 +604,10 @@ mod tests {
                 .into_iter()
                 .find(|(_, t)| t.trim() == token)
                 .and_then(|(s, _)| token_color(s.foreground))
+                .map(|c| match c {
+                    crate::theme::ColorSpec::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+                    other => format!("{other:?}"),
+                })
                 .unwrap_or_else(|| panic!("{token} not found"))
         };
         let line = "let s = \"hi\"; // note\n";

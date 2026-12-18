@@ -1100,9 +1100,9 @@ fn pie_slices_take_distinct_colours_until_the_palette_runs_out() {
             line.spans
                 .iter()
                 .find(|s| s.text.contains('█'))
-                .and_then(|s| s.style.fg.clone())
+                .and_then(|s| s.style.fg)
         };
-        let colours: Vec<String> = lines.iter().filter_map(bar_colour).collect();
+        let colours: Vec<_> = lines.iter().filter_map(bar_colour).collect();
         assert_eq!(colours.len(), 8, "{name}");
         let first: std::collections::HashSet<_> = colours[..6].iter().collect();
         assert_eq!(first.len(), 6, "{name}: {colours:?}");

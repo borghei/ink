@@ -1,4 +1,5 @@
 use crate::layout::{SpanStyle, StyledLine, StyledSpan};
+use crate::theme::ColorSpec;
 use image::DynamicImage;
 use std::collections::HashMap;
 use std::path::Path;
@@ -566,8 +567,8 @@ pub fn render_halfblock(
             line.push(StyledSpan {
                 text: "▄".to_string(),
                 style: SpanStyle {
-                    fg: Some(format!("#{:02x}{:02x}{:02x}", bottom.0, bottom.1, bottom.2)),
-                    bg: Some(format!("#{:02x}{:02x}{:02x}", top.0, top.1, top.2)),
+                    fg: Some(ColorSpec::Rgb(bottom.0, bottom.1, bottom.2)),
+                    bg: Some(ColorSpec::Rgb(top.0, top.1, top.2)),
                     ..Default::default()
                 },
             });

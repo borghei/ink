@@ -1,5 +1,5 @@
 use super::{LayoutContext, SpanStyle, StyledLine, StyledSpan};
-use crate::theme::Theme;
+use crate::theme::{parse_color, ColorSpec, Theme};
 use comrak::nodes::{AstNode, NodeValue, TableAlignment};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -338,7 +338,7 @@ fn render_transposed(
     let header_color = &theme.colors.table_header;
     let border_color = &theme.colors.table_border;
     let label_style = SpanStyle {
-        fg: Some(header_color.clone()),
+        fg: Some(parse_color(header_color)),
         bold: true,
         ..Default::default()
     };
@@ -410,7 +410,7 @@ fn render_transposed(
             sep.push(StyledSpan {
                 text: crate::glyphs::current().dashed.repeat(max_width),
                 style: SpanStyle {
-                    fg: Some(border_color.clone()),
+                    fg: Some(parse_color(border_color)),
                     ..Default::default()
                 },
             });
@@ -564,14 +564,10 @@ fn with_base(spans: &[StyledSpan], base: &SpanStyle) -> Cell {
     for span in spans {
         let s = &span.style;
         let style = SpanStyle {
-            fg: s.fg.clone().or_else(|| base.fg.clone()),
+            fg: s.fg.or(base.fg),
             // A `default` background (inline code in the `terminal` theme)
             // would punch a hole in a striped row: take the row's instead.
-            bg: s
-                .bg
-                .clone()
-                .filter(|bg| bg != "default")
-                .or_else(|| base.bg.clone()),
+            bg: s.bg.filter(|bg| *bg != ColorSpec::Default).or(base.bg),
             bold: s.bold || base.bold,
             italic: s.italic || base.italic,
             underline: s.underline || base.underline,
@@ -768,7 +764,7 @@ fn render_row_lines(
         line.push(StyledSpan {
             text: crate::glyphs::current().v.to_string(),
             style: SpanStyle {
-                fg: Some(border_color.to_string()),
+                fg: Some(parse_color(border_color)),
                 ..Default::default()
             },
         });
@@ -790,11 +786,11 @@ fn render_row_lines(
 
             let mut style = SpanStyle::default();
             if let Some(c) = text_color {
-                style.fg = Some(c.clone());
+                style.fg = Some(parse_color(c));
                 style.bold = true;
             }
             if alt_row {
-                style.bg = Some(theme.colors.code_block_bg.clone());
+                style.bg = Some(parse_color(&theme.colors.code_block_bg));
             }
 
             // Padding in the cell's base style, the text in its own styles
@@ -809,7 +805,7 @@ fn render_row_lines(
             line.push(StyledSpan {
                 text: crate::glyphs::current().v.to_string(),
                 style: SpanStyle {
-                    fg: Some(border_color.to_string()),
+                    fg: Some(parse_color(border_color)),
                     ..Default::default()
                 },
             });
@@ -861,7 +857,7 @@ fn border_line(
     line.push(StyledSpan {
         text: parts,
         style: SpanStyle {
-            fg: Some(color.to_string()),
+            fg: Some(parse_color(color)),
             ..Default::default()
         },
     });
@@ -990,7 +986,10 @@ mod tests {
                 let find = |t: &str| cell.iter().find(|s| s.text == t).unwrap().style.clone();
                 assert!(find("bold").bold);
                 assert!(find("it").italic);
-                assert_eq!(find("code").bg.as_ref(), Some(&ctx.theme.colors.code_bg));
+                assert_eq!(
+                    find("code").bg,
+                    Some(parse_color(&ctx.theme.colors.code_bg))
+                );
                 assert!(find("gone").strikethrough);
                 assert_eq!(find("ln").link_url.as_deref(), Some("https://e.com/x"));
             },
@@ -1060,15 +1059,15 @@ mod tests {
     #[test]
     fn inline_style_is_laid_over_the_cell_base_style() {
         let base = SpanStyle {
-            fg: Some("#header".into()),
-            bg: Some("#altrow".into()),
+            fg: Some(ColorSpec::Rgb(1, 1, 1)),
+            bg: Some(ColorSpec::Rgb(2, 2, 2)),
             bold: true,
             ..Default::default()
         };
         let link = StyledSpan {
             text: "ln".into(),
             style: SpanStyle {
-                fg: Some("#link".into()),
+                fg: Some(ColorSpec::Rgb(3, 3, 3)),
                 underline: true,
                 link_url: Some("https://e.com".into()),
                 ..Default::default()
@@ -1077,20 +1076,21 @@ mod tests {
         let out = with_base(&[plain("x ")[0].clone(), link], &base);
         assert_eq!(out[0].style, base);
         let s = &out[1].style;
-        assert_eq!(s.fg.as_deref(), Some("#link"));
-        assert_eq!(s.bg.as_deref(), Some("#altrow"));
+        assert_eq!(s.fg, Some(ColorSpec::Rgb(3, 3, 3)));
+        assert_eq!(s.bg, Some(ColorSpec::Rgb(2, 2, 2)));
         assert!(s.bold && s.underline);
         assert_eq!(s.link_url.as_deref(), Some("https://e.com"));
 
         let code = StyledSpan {
             text: "code".into(),
             style: SpanStyle {
-                bg: Some("default".into()),
+                // However the theme spells it.
+                bg: Some(parse_color("Default")),
                 ..Default::default()
             },
         };
         let out = with_base(&[code], &base);
-        assert_eq!(out[0].style.bg.as_deref(), Some("#altrow"));
+        assert_eq!(out[0].style.bg, Some(ColorSpec::Rgb(2, 2, 2)));
     }
 
     #[test]
