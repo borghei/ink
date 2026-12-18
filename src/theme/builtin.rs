@@ -549,7 +549,8 @@ pub fn solarized() -> Theme {
 }
 
 /// Follows the terminal's own colour scheme: every colour is one of the 16
-/// palette slots or the terminal default, there is no background, and code
+/// palette slots or the terminal default (except the row stripe, see
+/// [`stripe`]), there is no background, and code
 /// is highlighted with the palette too (`code_theme = "ansi"`). One theme for
 /// light and dark terminals alike, like `bat --theme=ansi`.
 pub fn terminal() -> Theme {
@@ -571,7 +572,7 @@ pub fn terminal() -> Theme {
             strikethrough: c("ansi:bright-black"),
             code_fg: c("ansi:yellow"),
             code_bg: c("default"),
-            code_block_bg: c("default"),
+            code_block_bg: stripe(super::detect::background()),
             link: c("ansi:blue"),
             link_url: c("ansi:bright-black"),
             blockquote_bar: c("ansi:bright-black"),
@@ -597,5 +598,48 @@ pub fn terminal() -> Theme {
             admonition_important: c("ansi:magenta"),
             admonition_caution: c("ansi:red"),
         },
+    }
+}
+
+/// Alternate table rows and popups in the `terminal` theme: the reported
+/// background moved 6% toward white (dark) or black (light). No palette slot
+/// sits near the background in every scheme (light schemes disagree on
+/// black and white). Without a reported background, the slot most schemes
+/// keep there.
+fn stripe(bg: &super::detect::Background) -> String {
+    let super::detect::BackgroundSource::Osc11 { rgb: (r, g, b), .. } = bg.source else {
+        return if bg.dark { "ansi:black" } else { "ansi:white" }.to_string();
+    };
+    let target = if bg.dark { 255.0 } else { 0.0 };
+    let mix = |v: u8| (f32::from(v) + (target - f32::from(v)) * 0.06).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", mix(r), mix(g), mix(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::detect::{Background, BackgroundSource};
+    use super::stripe;
+
+    fn bg(dark: bool, source: BackgroundSource) -> Background {
+        Background {
+            dark,
+            source,
+            query: String::new(),
+        }
+    }
+
+    #[test]
+    fn stripe_follows_the_reported_background() {
+        let osc = |rgb| BackgroundSource::Osc11 {
+            rgb,
+            raw: String::new(),
+        };
+        assert_eq!(stripe(&bg(true, osc((0x2e, 0x34, 0x40)))), "#3b404b");
+        assert_eq!(stripe(&bg(false, osc((0xec, 0xef, 0xf4)))), "#dee1e5");
+        assert_eq!(stripe(&bg(true, BackgroundSource::Default)), "ansi:black");
+        assert_eq!(
+            stripe(&bg(false, BackgroundSource::Colorfgbg("0;15".into()))),
+            "ansi:white"
+        );
     }
 }

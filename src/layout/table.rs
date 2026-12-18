@@ -565,7 +565,13 @@ fn with_base(spans: &[StyledSpan], base: &SpanStyle) -> Cell {
         let s = &span.style;
         let style = SpanStyle {
             fg: s.fg.clone().or_else(|| base.fg.clone()),
-            bg: s.bg.clone().or_else(|| base.bg.clone()),
+            // A `default` background (inline code in the `terminal` theme)
+            // would punch a hole in a striped row: take the row's instead.
+            bg: s
+                .bg
+                .clone()
+                .filter(|bg| bg != "default")
+                .or_else(|| base.bg.clone()),
             bold: s.bold || base.bold,
             italic: s.italic || base.italic,
             underline: s.underline || base.underline,
@@ -1075,6 +1081,16 @@ mod tests {
         assert_eq!(s.bg.as_deref(), Some("#altrow"));
         assert!(s.bold && s.underline);
         assert_eq!(s.link_url.as_deref(), Some("https://e.com"));
+
+        let code = StyledSpan {
+            text: "code".into(),
+            style: SpanStyle {
+                bg: Some("default".into()),
+                ..Default::default()
+            },
+        };
+        let out = with_base(&[code], &base);
+        assert_eq!(out[0].style.bg.as_deref(), Some("#altrow"));
     }
 
     #[test]
