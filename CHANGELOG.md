@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.17.1 — 2026-12-18
+
+### Fixed
+- **`cat README.md | ink` takes keys on macOS.** The document showed, but every key was ignored, `q` included, and ink used a full CPU core until it was killed. The same went for any run with something other than the terminal on standard input.
+- **`ink README.md &` followed by `fg` opens the reader.** On macOS it exited with `Interrupted system call`. The reader and the file browser now wait for the foreground before they touch the terminal.
+- **Themes that follow the terminal notice a switch between light and dark.** `auto`, `github` and the row stripes of `terminal` kept the background ink found at startup. ink now asks again when you come back to its window, in terminals that report focus.
+- **Picking `github` or `terminal` in the theme picker uses the real background.** Started in a theme with fixed colours, ink had never asked the terminal, and took it for dark.
+- **ink no longer spins when the terminal cannot be read.** It retries for about a second, then exits and says why.
+
 ## 0.17.0 — 2026-12-18
 
 ### Added

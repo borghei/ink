@@ -11,7 +11,9 @@ use crate::toc::TocState;
 use crate::{Args, Width};
 use anyhow::Result;
 use comrak::{parse_document, Arena};
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{
+    DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -242,6 +244,7 @@ pub(crate) fn restore_terminal() -> io::Result<()> {
     let screen = execute!(
         io::stdout(),
         DisableMouseCapture,
+        DisableFocusChange,
         LeaveAlternateScreen,
         crate::title::pop(),
         crossterm::cursor::Show
@@ -249,17 +252,63 @@ pub(crate) fn restore_terminal() -> io::Result<()> {
     raw.and(screen)
 }
 
-/// Take the terminal over for the TUI: raw mode, alternate screen, and mouse
-/// reporting when `mouse_capture` is on. The counterpart of
+/// Take the terminal over for the TUI: raw mode, alternate screen, focus
+/// reporting, and mouse reporting when `mouse_capture` is on. The counterpart of
 /// [`restore_terminal`], shared by startup (reader and file browser) and the
 /// return from `$EDITOR`.
 pub(crate) fn enter_tui(mouse_capture: bool) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    terminal_on_stdin();
     enable_raw_mode()?;
-    execute!(io::stdout(), crate::title::push(), EnterAlternateScreen)?;
+    execute!(
+        io::stdout(),
+        crate::title::push(),
+        EnterAlternateScreen,
+        EnableFocusChange
+    )?;
     if mouse_capture {
         execute!(io::stdout(), EnableMouseCapture)?;
     }
     Ok(())
+}
+
+/// Put the terminal on stdin when something else is there (`cat a.md | ink`,
+/// already read to its end by now).
+///
+/// crossterm reads keys from stdin, or from `/dev/tty` when stdin is not a
+/// terminal. On macOS kqueue refuses `/dev/tty`, so every poll failed at once:
+/// no key ever arrived and the loop spun. It does take the terminal's own
+/// device (`/dev/ttys003`), which stdout names. If that fails, stdin stays as
+/// it was.
+#[cfg(target_os = "macos")]
+fn terminal_on_stdin() {
+    use std::io::IsTerminal;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    if io::stdin().is_terminal() {
+        return;
+    }
+    let mut name = [0u8; 1024];
+    // SAFETY: the buffer is valid for the length given; ttyname_r fills it
+    // with a NUL-terminated path or returns an error.
+    let rc = unsafe { libc::ttyname_r(libc::STDOUT_FILENO, name.as_mut_ptr().cast(), name.len()) };
+    let Ok(path) = std::ffi::CStr::from_bytes_until_nul(&name) else {
+        return;
+    };
+    if rc != 0 {
+        return;
+    }
+    let path = std::ffi::OsStr::from_bytes(path.to_bytes());
+    if let Ok(tty) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    {
+        // SAFETY: both descriptors are open; stdin now refers to the terminal
+        // and outlives `tty`, which closes its own descriptor here.
+        unsafe { libc::dup2(tty.as_raw_fd(), libc::STDIN_FILENO) };
+    }
 }
 
 /// Restore the terminal before a panic reaches the default handler.
@@ -458,6 +507,10 @@ pub(crate) fn run_with_notice(
 ) -> Result<AppExit> {
     let mouse_capture = args.mouse_capture;
 
+    // A piped document is read by now, so stopping here does not stall
+    // whatever was writing it.
+    theme::detect::wait_for_foreground();
+
     // Probe the terminal for a graphics protocol (Kitty/iTerm2/Sixel) BEFORE
     // entering the alternate screen — the query talks over stdio. Falls back to
     // half-blocks on any non-graphics terminal or when images are disabled.
@@ -479,6 +532,7 @@ pub(crate) fn run_with_notice(
 
     let result = run_inner(&mut terminal, source, args, &graphics, notice);
 
+    input::settle_reply();
     restore_terminal()?;
     exit_if_signalled();
 
@@ -1030,49 +1084,26 @@ impl<'g> Reader<'g> {
         terminal: &mut Tui,
         view: View,
     ) -> Result<()> {
-        let overlays = &mut self.overlays;
+        let current = self.overlays.theme_picker_index;
+        let rows = view.viewport_height as usize;
         match action {
             Action::ExitApp | Action::CloseSearch => {
                 // Closing keeps the previewed theme — persist it.
-                overlays.open = Overlay::None;
-                let _ = crate::config::set_theme(THEME_LIST[overlays.theme_picker_index]);
+                self.overlays.open = Overlay::None;
+                let _ = crate::config::set_theme(THEME_LIST[current]);
             }
             Action::ScrollDown(_) => {
-                overlays.theme_picker_index = (overlays.theme_picker_index + 1) % THEME_LIST.len();
-                // Live preview: rebuild the visible tab now; others refresh
-                // lazily when switched to (theme_gen marks them stale).
-                self.args.theme = THEME_LIST[overlays.theme_picker_index].to_string();
-                self.theme_gen = self.theme_gen.wrapping_add(1);
-                rebuild_tab(
-                    &mut self.tabs[self.active_tab],
-                    &self.args,
-                    terminal.size()?.width,
-                    view.viewport_height as usize,
-                    self.theme_gen,
-                    self.graphics,
-                );
+                let next = (current + 1) % THEME_LIST.len();
+                self.preview_theme(next, terminal.size()?.width, rows);
             }
             Action::ScrollUp(_) => {
-                overlays.theme_picker_index = if overlays.theme_picker_index == 0 {
-                    THEME_LIST.len() - 1
-                } else {
-                    overlays.theme_picker_index - 1
-                };
-                self.args.theme = THEME_LIST[overlays.theme_picker_index].to_string();
-                self.theme_gen = self.theme_gen.wrapping_add(1);
-                rebuild_tab(
-                    &mut self.tabs[self.active_tab],
-                    &self.args,
-                    terminal.size()?.width,
-                    view.viewport_height as usize,
-                    self.theme_gen,
-                    self.graphics,
-                );
+                let previous = current.checked_sub(1).unwrap_or(THEME_LIST.len() - 1);
+                self.preview_theme(previous, terminal.size()?.width, rows);
             }
             Action::SearchConfirm => {
                 // Confirm theme selection and persist it to config.
-                overlays.open = Overlay::None;
-                let _ = crate::config::set_theme(THEME_LIST[overlays.theme_picker_index]);
+                self.overlays.open = Overlay::None;
+                let _ = crate::config::set_theme(THEME_LIST[current]);
             }
             _ => {}
         }
@@ -1710,6 +1741,48 @@ impl<'g> Reader<'g> {
         }
     }
 
+    /// The terminal has another background than the one drawn for.
+    fn background_changed(&mut self, width: u16, view: View) {
+        if !theme::uses_background(&self.args.theme) {
+            return;
+        }
+        self.theme_gen = self.theme_gen.wrapping_add(1);
+        rebuild_tab(
+            &mut self.tabs[self.active_tab],
+            &self.args,
+            width,
+            view.viewport_height as usize,
+            self.theme_gen,
+            self.graphics,
+        );
+        self.dirty = true;
+    }
+
+    /// Switch the picker's preview to `index`. The first theme that looks at
+    /// the terminal background has the terminal asked for it, if ink started
+    /// in one that does not; the preview is redrawn when the answer is in.
+    fn preview_theme(&mut self, index: usize, width: u16, viewport_height: usize) {
+        self.overlays.theme_picker_index = index;
+        self.args.theme = THEME_LIST[index].to_string();
+        if theme::uses_background(&self.args.theme)
+            && theme::detect::never_asked()
+            && !theme::colorless()
+        {
+            theme::detect::request_refresh();
+        }
+        // Rebuild the visible tab now; others refresh lazily when switched
+        // to (theme_gen marks them stale).
+        self.theme_gen = self.theme_gen.wrapping_add(1);
+        rebuild_tab(
+            &mut self.tabs[self.active_tab],
+            &self.args,
+            width,
+            viewport_height,
+            self.theme_gen,
+            self.graphics,
+        );
+    }
+
     /// --watch: if the current doc is the watched file and it changed, rebuild it.
     fn reload_watched_file(&mut self, width: u16, viewport_height: u16) {
         let (Some(w), Some(input)) = (self.watcher.as_ref(), self.args.inputs.first()) else {
@@ -2119,6 +2192,7 @@ fn run_inner(
     // another document, a resize). Mouse positions are read against where
     // things were last drawn, so a mouse action waits for a frame.
     let mut moved_layout = false;
+    let mut failures = input::ReadFailures::default();
     loop {
         if termination_requested() {
             return Ok(AppExit::Quit);
@@ -2150,7 +2224,25 @@ fn run_inner(
         } else {
             Duration::from_millis(50)
         };
-        if let Some(action) = input::poll_action(timeout, reader.input_mode()) {
+        let read = input::poll_input(timeout, reader.input_mode());
+        if let Some(input) = failures.check(read)? {
+            let action = match input {
+                input::Input::Action(action) => action,
+                // The terminal may have switched between light and dark
+                // while another window was in front.
+                input::Input::FocusGained => {
+                    if theme::uses_background(&reader.args.theme) && !theme::colorless() {
+                        theme::detect::request_refresh();
+                    }
+                    continue;
+                }
+                input::Input::Background(reply) => {
+                    if theme::detect::accept_reply(&reply) {
+                        reader.background_changed(terminal.size()?.width, view);
+                    }
+                    continue;
+                }
+            };
             if moved_layout && is_pointer(&action) {
                 if reader.dirty {
                     reader.draw(terminal, view)?;
@@ -2338,6 +2430,7 @@ fn run_suspended(
     argv: &[String],
     mouse_capture: bool,
 ) -> Result<std::process::ExitStatus, String> {
+    input::settle_reply();
     let _ = restore_terminal();
     #[cfg(unix)]
     term_signal::suspend();
@@ -2360,6 +2453,8 @@ fn run_suspended(
         .status();
     #[cfg(unix)]
     term_signal::resume();
+    // An answer later than that went to the editor.
+    theme::detect::forget_reply();
     let back = enter_tui(mouse_capture).and_then(|()| {
         // Everything on screen is gone: a fresh terminal has no previous
         // frame to diff against, so the next draw repaints every cell.

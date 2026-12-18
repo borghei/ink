@@ -29,6 +29,7 @@ pub fn browse(dir: &Path, theme_name: &str, mouse_capture: bool) -> Result<Optio
         return Ok(None);
     }
 
+    theme::detect::wait_for_foreground();
     crate::app::install_panic_hook();
     crate::app::enter_tui(mouse_capture)?;
     // A background-colour reply that missed the startup query must not be

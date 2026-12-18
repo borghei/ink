@@ -266,6 +266,230 @@ fn a_background_job_prints_without_querying_the_terminal() {
     assert!(!contains(&s.output, b"\x1b]11;?"), "{text}");
 }
 
+/// Types `start` into an interactive bash, then `fg`, and quits ink once it
+/// is up (`$INK` and `$DOC` name the binary and a document).
+fn start_in_background_then_fg(start: &str) -> Session {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/test.md");
+    let start = format!("{start}\n");
+    let mut osc = answer_osc11(b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c");
+    let mut quit = quit_when_up();
+    let mut step = 0;
+    run_program_in_pty(
+        "bash",
+        &["--norc", "--noprofile", "-i"],
+        &[
+            ("INK", env!("CARGO_BIN_EXE_ink")),
+            ("DOC", fixture),
+            ("BASH_SILENCE_DEPRECATION_WARNING", "1"),
+        ],
+        100,
+        move |out, t| {
+            // ink is gone when it has left the alternate screen, or failed.
+            let left = contains(out, b"\x1b[?1049l") || contains(out, b"ink: ");
+            let line: &[u8] = match step {
+                0 if t > Duration::from_millis(500) => start.as_bytes(),
+                1 if t > Duration::from_millis(2500) => b"fg\n",
+                2 if left => b"echo rc=$?; exit\n",
+                2 => return osc(out, t).or_else(|| quit(out, t)).map(Reply::Type),
+                _ => return None,
+            };
+            step += 1;
+            Some(Reply::Type(line.to_vec()))
+        },
+    )
+}
+
+/// `ink README.md &`, then `fg`: the reader waits for the foreground before
+/// it touches the terminal, then asks for the background and opens.
+#[test]
+fn a_reader_started_in_the_background_opens_after_fg() {
+    let s = start_in_background_then_fg("\"$INK\" --image-protocol halfblocks \"$DOC\" &");
+    let text = String::from_utf8_lossy(&s.output);
+    assert!(text.contains("rc=0"), "{text}");
+    let query = find(&s.output, b"\x1b]11;?").expect("no background query");
+    let up = find(&s.output, b"\x1b[?1049h").expect("reader did not start");
+    assert!(query < up);
+}
+
+/// Runs the reader in truecolor, sends each of `keys` in turn, a second
+/// apart, and answers the nth background query with the nth of `replies`
+/// (then not at all). Returns the output and the number of queries.
+fn with_background_replies(
+    args: &[&str],
+    keys: &[&'static [u8]],
+    replies: &[&'static [u8]],
+) -> (Session, usize) {
+    const QUERY: &[u8] = b"\x1b]11;?";
+    let count = |out: &[u8]| out.windows(QUERY.len()).filter(|w| *w == QUERY).count();
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/terminal_theme.md"
+    );
+    let mut args = args.to_vec();
+    args.extend(["--image-protocol", "halfblocks", fixture]);
+    let mut keys = keys.iter();
+    let mut replies = replies.iter();
+    let mut answered = 0;
+    let mut up_at = None;
+    let mut sent = 0;
+    let s = run_in_pty(&args, &[("COLORTERM", "truecolor")], |out, t| {
+        if count(out) > answered {
+            answered += 1;
+            if let Some(reply) = replies.next() {
+                return Some(reply.to_vec());
+            }
+        }
+        if up_at.is_none() && contains(out, b"\x1b[?1049h") {
+            up_at = Some(t);
+        }
+        if t > up_at? + Duration::from_secs(1) * (sent + 1) {
+            sent += 1;
+            return Some(keys.next().copied().unwrap_or(b"q").to_vec());
+        }
+        None
+    });
+    assert!(contains(&s.output, b"\x1b[?1049l"), "reader did not exit");
+    let queries = count(&s.output);
+    (s, queries)
+}
+
+const DARK_REPLY: &[u8] = b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07\x1b[?62;22c";
+const LIGHT_REPLY: &[u8] = b"\x1b]11;rgb:efef/f1f1/f5f5\x07\x1b[?62;22c";
+const FOCUS_IN: &[u8] = b"\x1b[I";
+const FOCUS_OUT: &[u8] = b"\x1b[O";
+/// The `terminal` theme's row stripe on those two backgrounds.
+const DARK_STRIPE: &[u8] = b"48;2;44;44;59m";
+const LIGHT_STRIPE: &[u8] = b"48;2;225;227;230m";
+
+/// The terminal switched from dark to light while ink was open: back in the
+/// window, ink asks again and redraws.
+#[test]
+fn coming_back_to_the_window_picks_up_a_new_background() {
+    let (s, queries) = with_background_replies(
+        &["--theme", "terminal"],
+        &[FOCUS_OUT, FOCUS_IN],
+        &[DARK_REPLY, LIGHT_REPLY],
+    );
+    assert_eq!(queries, 2);
+    let focus_off = find(&s.output, b"\x1b[?1004l").expect("focus reporting left on");
+    assert!(find(&s.output, b"\x1b[?1004h").expect("no focus reporting") < focus_off);
+    let dark = find(&s.output, DARK_STRIPE).expect("no dark stripe");
+    let light = find(&s.output, LIGHT_STRIPE).expect("no light stripe");
+    assert!(dark < light);
+}
+
+/// Quitting right after coming back to the window: the answer is still on
+/// its way, and must not end up on the shell's command line.
+#[test]
+fn an_answer_after_quitting_is_not_typed_into_the_shell() {
+    const QUERY: &[u8] = b"\x1b]11;?";
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/test.md");
+    let mut first = answer_osc11(DARK_REPLY);
+    let (mut back, mut asked, mut replied) = (false, None, false);
+    let s = run_program_in_pty(
+        "sh",
+        &[
+            "-c",
+            "\"$0\" --theme terminal --image-protocol halfblocks \"$1\"; echo left; sleep 1",
+            env!("CARGO_BIN_EXE_ink"),
+            fixture,
+        ],
+        &[],
+        100,
+        |out, t| {
+            if let Some(reply) = first(out, t) {
+                return Some(Reply::Type(reply));
+            }
+            if !back && t > Duration::from_millis(1500) && contains(out, b"\x1b[?1049h") {
+                back = true;
+                return Some(Reply::Type([FOCUS_IN, b"q"].concat()));
+            }
+            let queries = out.windows(QUERY.len()).filter(|w| *w == QUERY).count();
+            if queries == 2 && asked.is_none() {
+                asked = Some(t);
+            }
+            if !replied && t > asked? + Duration::from_millis(200) {
+                replied = true;
+                return Some(Reply::Type(LIGHT_REPLY.to_vec()));
+            }
+            None
+        },
+    );
+    let text = String::from_utf8_lossy(&s.output);
+    assert!(replied && text.contains("left"), "{text}");
+    assert!(!text.contains("rgb:"), "{text}");
+}
+
+/// A theme with fixed colours has no use for the background, and a terminal
+/// that did not answer is not made to time out again on every focus.
+#[test]
+fn coming_back_to_the_window_asks_only_when_it_can_help() {
+    let (_, queries) = with_background_replies(&["--theme", "dracula"], &[FOCUS_IN], &[]);
+    assert_eq!(queries, 0);
+    let twice = [FOCUS_IN, FOCUS_IN];
+    let (_, queries) = with_background_replies(&["--theme", "terminal"], &twice, &[]);
+    assert_eq!(queries, 1);
+    // Answered at startup, then went quiet: one more question, not one each.
+    let (_, queries) = with_background_replies(&["--theme", "terminal"], &twice, &[DARK_REPLY]);
+    assert_eq!(queries, 2);
+}
+
+/// `solarized` never asks; moving on to `terminal` in the picker does.
+#[test]
+fn the_theme_picker_asks_for_the_background_when_a_theme_needs_it() {
+    let (s, queries) = with_background_replies(
+        &["--theme", "solarized"],
+        &[b"T", b"j", b"\r"],
+        &[LIGHT_REPLY],
+    );
+    assert_eq!(queries, 1);
+    assert!(contains(&s.output, LIGHT_STRIPE), "no stripe");
+}
+
+/// `cat README.md | ink`: the document is on stdin, the keys come from the
+/// terminal. On macOS they never arrived, and `q` did nothing.
+#[test]
+fn a_piped_document_still_takes_keys() {
+    for start in [
+        "cat \"$1\" | \"$0\" --image-protocol halfblocks",
+        "\"$0\" --image-protocol halfblocks \"$1\" < /dev/null",
+        "\"$0\" \"${1%/*}\" < /dev/null", // the file browser
+    ] {
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/test.md");
+        let mut quit = quit_when_up();
+        let s = run_program_in_pty(
+            "sh",
+            &[
+                "-c",
+                &format!("{start}; echo rc=$?"),
+                env!("CARGO_BIN_EXE_ink"),
+                fixture,
+            ],
+            &[],
+            100,
+            |out, t| quit(out, t).map(Reply::Type),
+        );
+        let text = String::from_utf8_lossy(&s.output);
+        assert!(text.contains("rc=0"), "{start}: did not quit: {text}");
+    }
+}
+
+/// The same, started in the background. The command writing the document
+/// gets to finish there.
+#[test]
+fn a_piped_reader_started_in_the_background_opens_after_fg() {
+    let s = start_in_background_then_fg(concat!(
+        "{ sleep 1; cat \"$DOC\"; printf 'pro%s\\n' duced > /dev/tty; }",
+        " | \"$INK\" --image-protocol halfblocks &"
+    ));
+    let text = String::from_utf8_lossy(&s.output);
+    assert!(text.contains("rc=0"), "{text}");
+    assert!(contains(&s.output, b"\x1b[?1049h"), "{text}");
+    // Waiting for `fg` did not hold up the command writing the document.
+    let produced = text.find("produced").expect("the pipe was stopped");
+    assert!(produced < text.find("fg\r\n").unwrap(), "{text}");
+}
+
 #[test]
 fn the_reader_uses_the_light_theme_and_leaves_no_reply_on_screen() {
     let mut osc = answer_osc11(b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c");

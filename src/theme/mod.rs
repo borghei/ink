@@ -144,6 +144,13 @@ pub fn follows_background(name: &str) -> bool {
     matches!(name, "auto" | "github")
 }
 
+/// Does this theme look at the terminal background at all? The
+/// [`follows_background`] themes, and `terminal`, whose row stripes and
+/// popups are a shade of it.
+pub fn uses_background(name: &str) -> bool {
+    follows_background(name) || name == "terminal"
+}
+
 /// The variant of a [`follows_background`] theme for a dark or light
 /// background.
 fn background_variant(name: &str, dark: bool) -> Theme {

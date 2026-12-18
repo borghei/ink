@@ -37,13 +37,13 @@ ink --list-themes            # built-ins plus your custom themes
 
 `terminal` doesn't bring colors of its own. It draws with the 16 colors of your terminal's palette and its default foreground, sets no background, and highlights code with the same palette, like `bat --theme=ansi`.
 
-So ink matches whatever scheme your terminal runs and looks right on light and dark backgrounds without switching themes. If you change your terminal scheme, ink follows; restart it after a switch between light and dark, so row stripes and popups pick up the new background.
+So ink matches whatever scheme your terminal runs and looks right on light and dark backgrounds without switching themes. If you change your terminal scheme, ink follows. After a switch between light and dark, row stripes and popups pick up the new background when you come back to the window.
 
 ```toml
 theme = "terminal"
 ```
 
-Alternate table rows and popups use a color a little lighter (dark background) or darker (light background) than your terminal background. ink asks the terminal for its background color at startup, as it does for [automatic light or dark](#automatic-light-or-dark). On a 256-color terminal the shade is the nearest gray. On a 16-color terminal, or when only `COLORFGBG` says whether the background is dark, ink uses "black" on a dark background and "white" on a light one. When nothing reports the background, rows and popups get no shade. That includes picking `terminal` in the theme picker after starting in a theme with fixed colors: the shade appears the next time you start ink.
+Alternate table rows and popups use a color a little lighter (dark background) or darker (light background) than your terminal background. ink asks the terminal for its background color at startup, as it does for [automatic light or dark](#automatic-light-or-dark). On a 256-color terminal the shade is the nearest gray. On a 16-color terminal, or when only `COLORFGBG` says whether the background is dark, ink uses "black" on a dark background and "white" on a light one. When nothing reports the background, rows and popups get no shade.
 
 One catch: muted text (borders, link URLs, comments) uses "bright black". A few schemes, Solarized Dark among them, set bright black to the background color, which hides that text. Pick another theme there, or copy `terminal` into a [custom theme](#custom-themes) and change those keys.
 
