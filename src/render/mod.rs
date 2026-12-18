@@ -989,7 +989,14 @@ pub fn render_footnote(
     let inner = block.inner(rect);
     frame.render_widget(Clear, rect);
     frame.render_widget(block, rect);
-    let shown: Vec<Line<'static>> = lines.iter().skip(scroll).take(rows).cloned().collect();
+    let mut shown: Vec<Line<'static>> = lines.iter().skip(scroll).take(rows).cloned().collect();
+    // A `default` background (inline code in the `terminal` theme) would
+    // punch a hole in the box: let the box's own show through.
+    for span in shown.iter_mut().flat_map(|l| &mut l.spans) {
+        if span.style.bg == Some(Color::Reset) {
+            span.style.bg = None;
+        }
+    }
     let pad = Rect::new(
         inner.x + 1,
         inner.y,
@@ -1122,6 +1129,31 @@ pub fn render_theme_picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Inline code in the `terminal` theme has a `default` background; in a
+    /// footnote it takes the box's, not the page's.
+    #[test]
+    fn a_default_background_does_not_cut_through_a_footnote() {
+        let mut t = theme::resolve_theme("terminal");
+        t.colors.code_block_bg = "ansi:blue".into();
+        let line = Line::from(vec![
+            Span::raw("run "),
+            Span::styled("code", Style::default().bg(Color::Reset)),
+        ]);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 6)).unwrap();
+        terminal
+            .draw(|f| render_footnote(f, f.area(), "[^1]", &[line], 8, 0, &t))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let code: Vec<_> = buffer
+            .content
+            .iter()
+            .filter(|c| c.symbol() == "c")
+            .collect();
+        assert_eq!(code.len(), 1);
+        assert_eq!(code[0].bg, theme::hex_to_color("ansi:blue"));
+    }
 
     fn spans_of(line: &Line<'static>) -> Vec<String> {
         line.spans.iter().map(|s| s.content.to_string()).collect()

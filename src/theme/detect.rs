@@ -181,6 +181,16 @@ fn query_background() -> Result<String, String> {
     let stdin = std::io::stdin();
     let fd = stdin.as_raw_fd();
 
+    // A background job (`ink --plain README.md &`) that changes the terminal
+    // mode is stopped by the kernel (SIGTTOU) before it prints anything.
+    // No foreground group (-1, or 0 from another pid namespace) means the
+    // terminal does no job control on this process.
+    // SAFETY: both only read process and terminal state.
+    let (foreground, own) = unsafe { (libc::tcgetpgrp(fd), libc::getpgrp()) };
+    if foreground > 0 && foreground != own {
+        return Err("skipped (running in the background)".into());
+    }
+
     // Raw mode (no echo, no line buffering) for the duration of the query, so
     // the reply is neither printed nor held back until Enter. The guard puts
     // the original mode back on every path out of this function.

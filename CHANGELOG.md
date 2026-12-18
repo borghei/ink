@@ -1,9 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 — 2026-12-18
 
 ### Added
 - **The terminal's tab title names the document.** It read `ink` whatever was open. It now reads `README.md — ink` for the open tab and follows `Tab` / `Shift+Tab`, and the file browser shows its folder. A URL shows the last part of its path; standard input stays `ink`. Control characters in a file name never reach the terminal. The terminal's own title is saved on start and put back on exit and while `$EDITOR` runs.
+
+### Changed
+- **The `terminal` theme shades alternate table rows and popups.** They had no background, so rows ran together and popups blended into the page. ink now asks the terminal for its background colour and uses a shade slightly lighter on a dark background, slightly darker on a light one. Terminals with 256 colours get the nearest grey, and those with 16 get the palette's black or white. When nothing reports the background, there is no shade, as before. Restart ink after switching the terminal between light and dark. Thanks to @elementalvoid. (#71)
+
+### Fixed
+- **`ink --plain README.md &` prints instead of being suspended.** Asking the terminal for its background colour changes the terminal's mode, and the shell stops a background job that does that. ink no longer asks from the background.
+
+### Security
+- **serde_json 1.0.157** fixes RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
 
 ## 0.16.0 — 2026-12-03
 

@@ -38,6 +38,16 @@ fn run_in_pty_ctl(
     args: &[&str],
     envs: &[(&str, &str)],
     width: u16,
+    respond: impl FnMut(&[u8], Duration) -> Option<Reply>,
+) -> Session {
+    run_program_in_pty(env!("CARGO_BIN_EXE_ink"), args, envs, width, respond)
+}
+
+fn run_program_in_pty(
+    program: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    width: u16,
     mut respond: impl FnMut(&[u8], Duration) -> Option<Reply>,
 ) -> Session {
     let (mut master, slave) = open_pty(width);
@@ -47,7 +57,7 @@ fn run_in_pty_ctl(
     // Links a test follows are written here, never opened in a browser.
     let opened = config_home.path().join("opened-urls");
 
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ink"));
+    let mut cmd = Command::new(program);
     cmd.args(args)
         .env("TERM", "xterm-256color")
         .env("XDG_CONFIG_HOME", config_home.path())
@@ -226,6 +236,34 @@ fn an_explicit_theme_never_queries_the_terminal() {
     let s = run_in_pty(&["--theme", "dracula", "doctor"], &[], |_, _| None);
     assert!(!contains(&s.output, b"\x1b]11;?"));
     assert!(String::from_utf8_lossy(&s.output).contains("dracula (from --theme)"));
+}
+
+/// A background job must not touch the terminal's mode: the kernel would
+/// stop it (SIGTTOU) before it printed anything.
+#[test]
+fn a_background_job_prints_without_querying_the_terminal() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/terminal_theme.md"
+    );
+    let s = run_program_in_pty(
+        "sh",
+        &[
+            "-c",
+            "set -m; \"$0\" --plain --theme terminal \"$1\" & wait; echo finished",
+            env!("CARGO_BIN_EXE_ink"),
+            fixture,
+        ],
+        &[],
+        100,
+        |_, _| None,
+    );
+    let text = String::from_utf8_lossy(&s.output);
+    assert!(
+        text.contains("Terminal theme") && text.contains("finished"),
+        "{text}"
+    );
+    assert!(!contains(&s.output, b"\x1b]11;?"), "{text}");
 }
 
 #[test]
