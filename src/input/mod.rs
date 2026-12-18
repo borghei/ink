@@ -30,6 +30,8 @@ pub enum Action {
     SearchBackspace,
     SearchConfirm,
     Resize(u16, u16),
+    /// The terminal window came to the front.
+    FocusGained,
     NextHeading,
     PrevHeading,
     NextTab,
@@ -391,33 +393,77 @@ pub fn pending() -> bool {
         || event::poll(std::time::Duration::ZERO).unwrap_or(false)
 }
 
-pub fn poll_action(timeout: std::time::Duration, mode: InputMode) -> Option<Action> {
+/// The next action, or `None` when nothing (that matters) arrived within
+/// `timeout`. An error returns at once, without the wait: see
+/// [`ReadFailures`].
+pub fn poll_action(
+    timeout: std::time::Duration,
+    mode: InputMode,
+) -> std::io::Result<Option<Action>> {
     let queued = PENDING.lock().ok().and_then(|mut p| p.pop_front());
     if let Some(event) = queued {
-        return (!is_bare_move(&event)).then(|| map_event(event, mode));
+        return Ok((!is_ignored(&event)).then(|| map_event(event, mode)));
     }
-    if event::poll(timeout).ok()? {
-        let event = event::read().ok()?;
+    if event::poll(timeout)? {
+        let event = event::read()?;
         if let Event::Key(key) = &event {
             if !is_actionable_key(key) {
-                return None;
+                return Ok(None);
             }
         }
         // The pointer moving with no button held means nothing to the
         // reader. As an action it would cost a redraw per move and close
-        // the link hints under a hand that only nudged the mouse.
-        if is_bare_move(&event) {
-            return None;
+        // the link hints under a hand that only nudged the mouse. Nor does
+        // the window losing focus.
+        if is_ignored(&event) {
+            return Ok(None);
         }
-        Some(map_event(event, mode))
+        Ok(Some(map_event(event, mode)))
     } else {
-        None
+        Ok(None)
     }
 }
 
-/// A mouse move with no button held (a drag is `MouseEventKind::Drag`).
-fn is_bare_move(event: &Event) -> bool {
-    matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved)
+/// Failed reads in a row. A read that fails does so at once, so a loop that
+/// only tried again would use a full CPU core and never see a key; one that
+/// gave up on the first would drop the reader for a hiccup.
+#[derive(Default)]
+pub struct ReadFailures(u32);
+
+impl ReadFailures {
+    /// How many failures in a row (about a second of them) end the reader.
+    const LIMIT: u32 = 20;
+    /// How long to wait after each.
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+    /// Pass on what a read returned. A failure waits a moment and counts as
+    /// no input, until there have been too many in a row.
+    pub fn check<T>(&mut self, read: std::io::Result<Option<T>>) -> std::io::Result<Option<T>> {
+        match read {
+            Ok(action) => {
+                self.0 = 0;
+                Ok(action)
+            }
+            Err(e) => {
+                self.0 += 1;
+                if self.0 >= Self::LIMIT {
+                    return Err(std::io::Error::new(
+                        e.kind(),
+                        format!("cannot read keys from the terminal: {e}"),
+                    ));
+                }
+                std::thread::sleep(Self::PAUSE);
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// A mouse move with no button held (a drag is `MouseEventKind::Drag`), or
+/// the window losing focus.
+fn is_ignored(event: &Event) -> bool {
+    matches!(event, Event::FocusLost)
+        || matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved)
 }
 
 fn map_event(event: Event, mode: InputMode) -> Action {
@@ -434,6 +480,7 @@ fn map_event(event: Event, mode: InputMode) -> Action {
         },
         Event::Mouse(mouse) => map_mouse(mouse),
         Event::Resize(w, h) => Action::Resize(w, h),
+        Event::FocusGained => Action::FocusGained,
         _ => Action::None,
     }
 }
@@ -668,6 +715,22 @@ mod tests {
             kind,
             state: KeyEventState::NONE,
         }
+    }
+
+    #[test]
+    fn failing_reads_wait_and_then_give_up() {
+        let fail = || Err::<Option<()>, _>(std::io::Error::other("gone"));
+        let mut f = ReadFailures::default();
+        let start = std::time::Instant::now();
+        for _ in 1..ReadFailures::LIMIT {
+            assert!(f.check(fail()).unwrap().is_none());
+        }
+        assert!(start.elapsed() >= ReadFailures::PAUSE * (ReadFailures::LIMIT - 1));
+        let e = f.check(fail()).unwrap_err().to_string();
+        assert!(e.contains("cannot read keys") && e.contains("gone"), "{e}");
+        // One good read and the count starts over.
+        assert!(f.check(Ok(Some(()))).unwrap().is_some());
+        assert!(f.check(fail()).is_ok());
     }
 
     #[test]

@@ -317,7 +317,7 @@ pub fn run() -> Result<()> {
     // colour (OSC 11) once, now, before anything owns the screen. Only with a
     // terminal on both ends: the reply arrives on stdin, and a pipe would
     // never answer.
-    if (theme::follows_background(&theme) || theme == "terminal") && uses_background(&cli, color) {
+    if theme::uses_background(&theme) && uses_background(&cli, color) {
         // A background job that only prints skips the query, which would
         // suspend it. The reader is in the foreground by now.
         theme::detect::init_background(

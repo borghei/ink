@@ -7,11 +7,13 @@
 //! 2. `COLORFGBG` (set by rxvt, Konsole and a few others);
 //! 3. dark.
 //!
-//! The query runs once, before the TUI owns the terminal, through
-//! [`init_background`]; every later [`is_dark_background`] reads the cached
-//! answer (the theme is re-resolved on every frame).
+//! The query runs before the TUI owns the terminal, through
+//! [`init_background`]; [`is_dark_background`] reads the cached answer. The
+//! reader asks again with [`refresh_background`] when the answer may have
+//! changed, or was never needed before.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::RwLock;
 use std::time::Duration;
 
 /// Where the light/dark decision came from.
@@ -36,13 +38,73 @@ pub struct Background {
     pub query: String,
 }
 
-static BACKGROUND: OnceLock<Background> = OnceLock::new();
+/// The latest answer. Leaked, so callers can hold on to it: there is one per
+/// change of background, not one per query.
+static BACKGROUND: RwLock<Option<&'static Background>> = RwLock::new(None);
+
+/// Has the terminal been asked (or found not worth asking)?
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+fn cached() -> Option<&'static Background> {
+    *BACKGROUND.read().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Detect the background once, querying the terminal only when `allow_query`
 /// is true (the caller has checked that stdin and stdout are terminals).
 /// Later calls return the first result.
 pub fn init_background(allow_query: bool) -> &'static Background {
-    BACKGROUND.get_or_init(|| detect(allow_query))
+    if let Some(bg) = cached() {
+        return bg;
+    }
+    let mut slot = BACKGROUND.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(bg) = *slot {
+        return bg;
+    }
+    if allow_query {
+        ASKED.store(true, Ordering::Relaxed);
+    }
+    let bg: &'static Background = Box::leak(Box::new(detect(allow_query)));
+    *slot = Some(bg);
+    bg
+}
+
+/// Has nothing asked the terminal yet (ink started in a theme with fixed
+/// colours)?
+pub fn never_asked() -> bool {
+    !ASKED.load(Ordering::Relaxed)
+}
+
+/// Ask the terminal again; true when the background is not what it was. For
+/// the reader, between two events: whatever else arrives while the answer is
+/// on its way is lost. A terminal that did not answer the first time is not
+/// asked again (it would cost the full timeout), and one that stops
+/// answering keeps its last answer.
+pub fn refresh_background() -> bool {
+    use std::io::IsTerminal;
+
+    let before = background();
+    let answered = matches!(before.source, BackgroundSource::Osc11 { .. });
+    if !(answered || never_asked())
+        || !std::io::stdin().is_terminal()
+        || !std::io::stdout().is_terminal()
+    {
+        return false;
+    }
+    ASKED.store(true, Ordering::Relaxed);
+    let now = detect(true);
+    let Some(now) = replacement(before, now) else {
+        return false;
+    };
+    let changed = now.source != before.source;
+    *BACKGROUND.write().unwrap_or_else(|e| e.into_inner()) = Some(Box::leak(Box::new(now)));
+    changed
+}
+
+/// What to remember after asking again: `now`, unless it says nothing new or
+/// the terminal has stopped answering.
+fn replacement(before: &Background, now: Background) -> Option<Background> {
+    let answered = |b: &Background| matches!(b.source, BackgroundSource::Osc11 { .. });
+    (*before != now && (answered(&now) || !answered(before))).then_some(now)
 }
 
 /// The cached background, detecting it without a terminal query if nothing
@@ -60,7 +122,7 @@ pub fn is_dark_background() -> bool {
 /// the timeout: a terminal on a very slow link may still deliver the reply
 /// later, as input. The reader then discards it (`input::discard_late_reply`).
 pub fn reply_may_arrive_late() -> bool {
-    BACKGROUND.get().is_some_and(|b| b.query == NO_REPLY)
+    cached().is_some_and(|b| b.query == NO_REPLY)
 }
 
 const NO_REPLY: &str = "no reply";
@@ -320,16 +382,23 @@ fn query_background() -> Result<String, String> {
     use std::io::Write;
     use std::time::Instant;
 
+    // The reader asks again with the terminal already raw, and needs it to
+    // stay that way.
+    struct Restore {
+        was_raw: bool,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if !self.was_raw {
+                let _ = crossterm::terminal::disable_raw_mode();
+            }
+        }
+    }
+    let was_raw = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
     if crossterm::terminal::enable_raw_mode().is_err() {
         return Err("skipped (cannot set raw mode)".into());
     }
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let _ = crossterm::terminal::disable_raw_mode();
-        }
-    }
-    let _restore = Restore;
+    let _restore = Restore { was_raw };
 
     let mut out = std::io::stdout();
     if out
@@ -476,6 +545,32 @@ fn colorfgbg_is_dark(value: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asking_again_keeps_the_last_answer_when_there_is_none() {
+        let osc = |v: u8| Background {
+            dark: v < 128,
+            source: BackgroundSource::Osc11 {
+                rgb: (v, v, v),
+                raw: String::new(),
+            },
+            query: "answered".into(),
+        };
+        let silent = || Background {
+            dark: true,
+            source: BackgroundSource::Default,
+            query: NO_REPLY.into(),
+        };
+        assert_eq!(replacement(&osc(0), osc(255)), Some(osc(255)));
+        assert_eq!(replacement(&osc(0), osc(0)), None);
+        assert_eq!(replacement(&osc(255), silent()), None);
+        let unasked = Background {
+            query: "skipped".into(),
+            ..silent()
+        };
+        assert_eq!(replacement(&unasked, osc(255)), Some(osc(255)));
+        assert_eq!(replacement(&unasked, silent()), Some(silent()));
+    }
 
     #[test]
     fn parses_rgb_replies_with_either_terminator() {

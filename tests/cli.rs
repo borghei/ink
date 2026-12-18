@@ -1,8 +1,14 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
 
+/// ink with an empty config, not the developer's own: a theme set there
+/// would change what these tests see.
 fn ink() -> Command {
-    Command::cargo_bin("ink").unwrap()
+    let home = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-config");
+    std::fs::create_dir_all(home.join("ink")).unwrap();
+    let mut cmd = Command::cargo_bin("ink").unwrap();
+    cmd.env("XDG_CONFIG_HOME", home);
+    cmd
 }
 
 #[test]
