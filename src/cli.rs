@@ -302,12 +302,15 @@ pub fn run() -> Result<()> {
     theme::caps::set_tui_level(theme::caps::color_enabled(cli.color, true));
 
     // The reader and the file browser own the terminal: started in the
-    // background, they wait for `fg` before the first query.
+    // background, they wait for `fg` before the first query. With something
+    // else on stdin there is no query, and waiting now would also stop the
+    // commands writing to the pipe; they wait once they have read it.
     let reader = cli.command.is_none()
         && !cli.plain
         && cli.line_range.is_empty()
         && !cli.list_themes
-        && stdout_tty;
+        && stdout_tty
+        && std::io::stdin().is_terminal();
     if reader {
         theme::detect::wait_for_foreground();
     }

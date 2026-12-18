@@ -30,8 +30,6 @@ pub enum Action {
     SearchBackspace,
     SearchConfirm,
     Resize(u16, u16),
-    /// The terminal window came to the front.
-    FocusGained,
     NextHeading,
     PrevHeading,
     NextTab,
@@ -393,34 +391,189 @@ pub fn pending() -> bool {
         || event::poll(std::time::Duration::ZERO).unwrap_or(false)
 }
 
+/// What the reader's loop reads: an action, or something the terminal says
+/// on its own account.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Input {
+    Action(Action),
+    /// The window came to the front.
+    FocusGained,
+    /// The answer to `theme::detect::request_refresh`.
+    Background(String),
+}
+
 /// The next action, or `None` when nothing (that matters) arrived within
-/// `timeout`. An error returns at once, without the wait: see
-/// [`ReadFailures`].
-pub fn poll_action(
+/// `timeout`, or reading failed.
+pub fn poll_action(timeout: std::time::Duration, mode: InputMode) -> Option<Action> {
+    match poll_input(timeout, mode) {
+        Ok(Some(Input::Action(action))) => Some(action),
+        _ => None,
+    }
+}
+
+/// [`poll_action`], with the terminal's own messages and read errors. An
+/// error returns at once, without the wait: see [`ReadFailures`].
+pub(crate) fn poll_input(
     timeout: std::time::Duration,
     mode: InputMode,
-) -> std::io::Result<Option<Action>> {
+) -> std::io::Result<Option<Input>> {
     let queued = PENDING.lock().ok().and_then(|mut p| p.pop_front());
-    if let Some(event) = queued {
-        return Ok((!is_ignored(&event)).then(|| map_event(event, mode)));
-    }
-    if event::poll(timeout)? {
-        let event = event::read()?;
-        if let Event::Key(key) = &event {
-            if !is_actionable_key(key) {
-                return Ok(None);
+    let event = match queued {
+        Some(event) => event,
+        None => {
+            let mut reply = REPLY.lock().unwrap_or_else(|e| e.into_inner());
+            let step = if !event::poll(timeout)? {
+                reply.idle()
+            } else {
+                let event = event::read()?;
+                if reply.is_reading() || crate::theme::detect::awaiting_reply() {
+                    reply.feed(event)
+                } else {
+                    Step::Input(vec![event])
+                }
+            };
+            match step {
+                Step::Hold => return Ok(None),
+                Step::Reply(text) => return Ok(Some(Input::Background(text))),
+                Step::Input(events) => {
+                    let mut events = events.into_iter();
+                    let Some(first) = events.next() else {
+                        return Ok(None);
+                    };
+                    if let Ok(mut pending) = PENDING.lock() {
+                        pending.extend(events);
+                    }
+                    first
+                }
             }
         }
-        // The pointer moving with no button held means nothing to the
-        // reader. As an action it would cost a redraw per move and close
-        // the link hints under a hand that only nudged the mouse. Nor does
-        // the window losing focus.
-        if is_ignored(&event) {
-            return Ok(None);
+    };
+    // The pointer moving with no button held means nothing to the reader.
+    // As an action it would cost a redraw per move and close the link hints
+    // under a hand that only nudged the mouse. Nor do key releases or the
+    // window losing focus.
+    Ok(match &event {
+        Event::Key(key) if !is_actionable_key(key) => None,
+        Event::Mouse(m) if m.kind == MouseEventKind::Moved => None,
+        Event::FocusLost => None,
+        Event::FocusGained => Some(Input::FocusGained),
+        _ => Some(Input::Action(map_event(event, mode))),
+    })
+}
+
+/// Before the terminal goes back to the shell or to an editor: wait out an
+/// answer that was asked for a moment ago, so it is not typed there.
+pub(crate) fn settle_reply() {
+    use crate::theme::detect;
+
+    while let Some(left) = detect::reply_due() {
+        match poll_input(left, InputMode::Normal) {
+            Ok(Some(Input::Background(reply))) => {
+                detect::accept_reply(&reply);
+            }
+            Ok(_) => {}
+            Err(_) => return,
         }
-        Ok(Some(map_event(event, mode)))
-    } else {
-        Ok(None)
+    }
+}
+
+static REPLY: std::sync::Mutex<ReplyReader> = std::sync::Mutex::new(ReplyReader {
+    held: Vec::new(),
+    text: String::new(),
+    last: None,
+});
+
+/// Picks an OSC 11 answer out of the input while one is expected. crossterm
+/// turns it into key presses (`Alt-]`, `1`, `1`, `;`, …), which must not be
+/// taken for the user's; anything that turns out not to be the answer is
+/// handed on, in order.
+struct ReplyReader {
+    /// The events read as the start of an answer, and what they spell.
+    held: Vec<Event>,
+    text: String,
+    last: Option<std::time::Instant>,
+}
+
+enum Step {
+    /// Part of an answer, so far.
+    Hold,
+    /// A whole answer: `ESC ] 11 ; … BEL`.
+    Reply(String),
+    /// Not an answer: ordinary input.
+    Input(Vec<Event>),
+}
+
+impl ReplyReader {
+    const HEAD: &'static str = "\x1b]11;";
+    /// An answer comes in one piece, or nearly.
+    const PATIENCE: std::time::Duration = std::time::Duration::from_millis(100);
+    /// Much longer than any colour a terminal sends.
+    const LONGEST: usize = 64;
+
+    fn is_reading(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    fn feed(&mut self, event: Event) -> Step {
+        let Event::Key(key) = &event else {
+            return Step::Input(vec![event]);
+        };
+        if !is_actionable_key(key) {
+            return Step::Input(vec![event]);
+        }
+        let spelled = match key.code {
+            // Unix: `ESC c` is Alt-c. Windows sends the two apart.
+            KeyCode::Esc => Some("\x1b".to_string()),
+            KeyCode::Char('g') if key.modifiers == KeyModifiers::CONTROL => Some("\x07".into()),
+            KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::ALT) => {
+                Some(format!("\x1b{c}"))
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => Some(c.into()),
+            _ => None,
+        };
+        self.held.push(event);
+        self.last = Some(std::time::Instant::now());
+        let Some(spelled) = spelled else {
+            return Step::Input(self.take());
+        };
+        self.text.push_str(&spelled);
+        let Some(body) = self.text.strip_prefix(Self::HEAD) else {
+            return if Self::HEAD.starts_with(&self.text) {
+                Step::Hold
+            } else {
+                Step::Input(self.take())
+            };
+        };
+        if body.ends_with('\x07') || body.ends_with("\x1b\\") {
+            let text = std::mem::take(&mut self.text);
+            self.take();
+            return Step::Reply(text);
+        }
+        let body = body.strip_suffix('\x1b').unwrap_or(body);
+        let plausible = |c: char| c.is_ascii_alphanumeric() || ":/;#?".contains(c);
+        if body.len() <= Self::LONGEST && body.chars().all(plausible) {
+            Step::Hold
+        } else {
+            Step::Input(self.take())
+        }
+    }
+
+    /// Nothing more has come. A lone Esc or Alt-] was a key press after all;
+    /// past `ESC ] 11 ;` it can only be an answer that was cut short, which
+    /// is dropped.
+    fn idle(&mut self) -> Step {
+        if !self.is_reading() || self.last.is_some_and(|t| t.elapsed() < Self::PATIENCE) {
+            return Step::Hold;
+        }
+        let cut_short = self.text.starts_with(Self::HEAD);
+        let events = self.take();
+        Step::Input(if cut_short { Vec::new() } else { events })
+    }
+
+    fn take(&mut self) -> Vec<Event> {
+        self.text.clear();
+        self.last = None;
+        std::mem::take(&mut self.held)
     }
 }
 
@@ -428,7 +581,7 @@ pub fn poll_action(
 /// only tried again would use a full CPU core and never see a key; one that
 /// gave up on the first would drop the reader for a hiccup.
 #[derive(Default)]
-pub struct ReadFailures(u32);
+pub(crate) struct ReadFailures(u32);
 
 impl ReadFailures {
     /// How many failures in a row (about a second of them) end the reader.
@@ -438,7 +591,10 @@ impl ReadFailures {
 
     /// Pass on what a read returned. A failure waits a moment and counts as
     /// no input, until there have been too many in a row.
-    pub fn check<T>(&mut self, read: std::io::Result<Option<T>>) -> std::io::Result<Option<T>> {
+    pub(crate) fn check<T>(
+        &mut self,
+        read: std::io::Result<Option<T>>,
+    ) -> std::io::Result<Option<T>> {
         match read {
             Ok(action) => {
                 self.0 = 0;
@@ -459,13 +615,6 @@ impl ReadFailures {
     }
 }
 
-/// A mouse move with no button held (a drag is `MouseEventKind::Drag`), or
-/// the window losing focus.
-fn is_ignored(event: &Event) -> bool {
-    matches!(event, Event::FocusLost)
-        || matches!(event, Event::Mouse(m) if m.kind == MouseEventKind::Moved)
-}
-
 fn map_event(event: Event, mode: InputMode) -> Action {
     match event {
         Event::Key(key) if !is_actionable_key(&key) => Action::None,
@@ -480,7 +629,6 @@ fn map_event(event: Event, mode: InputMode) -> Action {
         },
         Event::Mouse(mouse) => map_mouse(mouse),
         Event::Resize(w, h) => Action::Resize(w, h),
-        Event::FocusGained => Action::FocusGained,
         _ => Action::None,
     }
 }
@@ -715,6 +863,81 @@ mod tests {
             kind,
             state: KeyEventState::NONE,
         }
+    }
+
+    /// `text` as crossterm reads it on Unix: `ESC c` is Alt-c.
+    fn as_read(text: &str) -> Vec<Event> {
+        let mut events = Vec::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            let (c, m) = match c {
+                '\x1b' => (chars.next().unwrap(), KeyModifiers::ALT),
+                '\x07' => ('g', KeyModifiers::CONTROL),
+                c => (c, KeyModifiers::NONE),
+            };
+            events.push(Event::Key(KeyEvent::new(KeyCode::Char(c), m)));
+        }
+        events
+    }
+
+    /// Feeds `events` to a fresh reader; the replies and the input it found.
+    fn read_replies(events: Vec<Event>) -> (Vec<String>, Vec<Event>, ReplyReader) {
+        let mut r = ReplyReader {
+            held: Vec::new(),
+            text: String::new(),
+            last: None,
+        };
+        let (mut replies, mut input) = (Vec::new(), Vec::new());
+        for e in events {
+            match r.feed(e) {
+                Step::Hold => {}
+                Step::Reply(t) => replies.push(t),
+                Step::Input(i) => input.extend(i),
+            }
+        }
+        (replies, input, r)
+    }
+
+    /// Keys, clicks and resizes around and inside the answer all get through.
+    #[test]
+    fn a_background_reply_is_picked_out_of_the_input() {
+        let bel = "\x1b]11;rgb:1e1e/1e1e/2e2e\x07";
+        let mut events = as_read("j");
+        events.extend(as_read(bel));
+        events.insert(6, Event::Resize(80, 24));
+        events.extend(as_read("q"));
+        let (replies, input, _) = read_replies(events);
+        assert_eq!(replies, [bel]);
+        let mut want = as_read("j");
+        want.push(Event::Resize(80, 24));
+        want.extend(as_read("q"));
+        assert_eq!(input, want);
+
+        let st = "\x1b]11;#1E1E2E\x1b\\";
+        assert_eq!(read_replies(as_read(st)).0, [st]);
+
+        // Windows: Esc is a key of its own.
+        let mut events = vec![Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))];
+        events.extend(as_read("]11;rgb:ff/ff/ff\x07"));
+        assert_eq!(read_replies(events).0, ["\x1b]11;rgb:ff/ff/ff\x07"]);
+    }
+
+    #[test]
+    fn what_only_starts_like_a_reply_is_still_input() {
+        let events = as_read("\x1b]1jq");
+        let (replies, input, _) = read_replies(events.clone());
+        assert!(replies.is_empty());
+        assert_eq!(input, events);
+
+        // A lone Alt-] is let go after a moment; a cut-off answer is not.
+        let (_, input, mut r) = read_replies(as_read("\x1b]"));
+        assert!(input.is_empty() && matches!(r.idle(), Step::Hold));
+        std::thread::sleep(ReplyReader::PATIENCE);
+        assert!(matches!(r.idle(), Step::Input(e) if e == as_read("\x1b]")));
+        let (_, _, mut r) = read_replies(as_read("\x1b]11;rgb:1e1e"));
+        std::thread::sleep(ReplyReader::PATIENCE);
+        assert!(matches!(r.idle(), Step::Input(e) if e.is_empty()));
+        assert!(!r.is_reading());
     }
 
     #[test]

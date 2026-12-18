@@ -9,12 +9,13 @@
 //!
 //! The query runs before the TUI owns the terminal, through
 //! [`init_background`]; [`is_dark_background`] reads the cached answer. The
-//! reader asks again with [`refresh_background`] when the answer may have
-//! changed, or was never needed before.
+//! reader asks again with [`request_refresh`] when the answer may have
+//! changed, or was never needed before; that answer arrives as input, and
+//! [`accept_reply`] takes it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Where the light/dark decision came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,41 +71,79 @@ pub fn init_background(allow_query: bool) -> &'static Background {
 
 /// Has nothing asked the terminal yet (ink started in a theme with fixed
 /// colours)?
-pub fn never_asked() -> bool {
+pub(crate) fn never_asked() -> bool {
     !ASKED.load(Ordering::Relaxed)
 }
 
-/// Ask the terminal again; true when the background is not what it was. For
-/// the reader, between two events: whatever else arrives while the answer is
-/// on its way is lost. A terminal that did not answer the first time is not
-/// asked again (it would cost the full timeout), and one that stops
-/// answering keeps its last answer.
-pub fn refresh_background() -> bool {
-    use std::io::IsTerminal;
+/// When [`request_refresh`] asked the question that has had no answer yet.
+static AWAITING: RwLock<Option<Instant>> = RwLock::new(None);
 
-    let before = background();
-    let answered = matches!(before.source, BackgroundSource::Osc11 { .. });
-    if !(answered || never_asked())
-        || !std::io::stdin().is_terminal()
-        || !std::io::stdout().is_terminal()
-    {
-        return false;
-    }
-    ASKED.store(true, Ordering::Relaxed);
-    let now = detect(true);
-    let Some(now) = replacement(before, now) else {
-        return false;
-    };
-    let changed = now.source != before.source;
-    *BACKGROUND.write().unwrap_or_else(|e| e.into_inner()) = Some(Box::leak(Box::new(now)));
-    changed
+fn set_awaiting(since: Option<Instant>) {
+    *AWAITING.write().unwrap_or_else(|e| e.into_inner()) = since;
 }
 
-/// What to remember after asking again: `now`, unless it says nothing new or
-/// the terminal has stopped answering.
-fn replacement(before: &Background, now: Background) -> Option<Background> {
-    let answered = |b: &Background| matches!(b.source, BackgroundSource::Osc11 { .. });
-    (*before != now && (answered(&now) || !answered(before))).then_some(now)
+fn awaiting_since() -> Option<Instant> {
+    *AWAITING.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Ask the terminal again, without waiting: the reader goes on, and the
+/// answer turns up among the key presses, however late (see
+/// `input::poll_input`). A terminal that has left a question unanswered is
+/// not asked another.
+pub(crate) fn request_refresh() {
+    use std::io::Write;
+
+    let answered = matches!(background().source, BackgroundSource::Osc11 { .. });
+    if !(answered || never_asked()) || awaiting_reply() || query_skip_reason().is_some() {
+        return;
+    }
+    ASKED.store(true, Ordering::Relaxed);
+    set_awaiting(Some(Instant::now()));
+    let mut out = std::io::stdout();
+    let _ = out
+        .write_all(OSC11_QUERY.as_bytes())
+        .and_then(|_| out.flush());
+}
+
+/// Is an answer to [`request_refresh`] still to come?
+pub(crate) fn awaiting_reply() -> bool {
+    awaiting_since().is_some()
+}
+
+/// How much longer an answer is worth waiting for before the terminal goes
+/// back to the shell, which would take it for typing.
+pub(crate) fn reply_due() -> Option<Duration> {
+    const WORTH_WAITING: Duration = Duration::from_millis(500);
+    WORTH_WAITING
+        .checked_sub(awaiting_since()?.elapsed())
+        .filter(|left| !left.is_zero())
+}
+
+/// Take the answer (`ESC ] 11 ; … BEL`); true when the background is not
+/// what it was.
+pub(crate) fn accept_reply(reply: &str) -> bool {
+    set_awaiting(None);
+    let Some(now) = from_reply(reply) else {
+        return false;
+    };
+    if now.source == background().source {
+        return false;
+    }
+    *BACKGROUND.write().unwrap_or_else(|e| e.into_inner()) = Some(Box::leak(Box::new(now)));
+    true
+}
+
+/// The background an OSC 11 answer names.
+fn from_reply(reply: &str) -> Option<Background> {
+    let rgb = parse_osc11_reply(reply)?;
+    Some(Background {
+        dark: !is_light(rgb),
+        source: BackgroundSource::Osc11 {
+            rgb,
+            raw: osc11_payload(reply).unwrap_or_default(),
+        },
+        query: "answered".to_string(),
+    })
 }
 
 /// The cached background, detecting it without a terminal query if nothing
@@ -141,15 +180,8 @@ fn detect(allow_query: bool) -> Background {
         Err(why) => why.clone(),
     };
     if let Ok(reply) = &query {
-        if let Some(rgb) = parse_osc11_reply(reply) {
-            return Background {
-                dark: !is_light(rgb),
-                source: BackgroundSource::Osc11 {
-                    rgb,
-                    raw: osc11_payload(reply).unwrap_or_default(),
-                },
-                query: query_note,
-            };
+        if let Some(bg) = from_reply(reply) {
+            return bg;
         }
     }
     let query_note = match &query {
@@ -232,6 +264,9 @@ fn query_done(buf: &[u8], past_deadline: bool, extended: &mut bool) -> bool {
 /// DA1 reply marks the point where an OSC 11 answer would already have come.
 const QUERY: &str = "\x1b]11;?\x07\x1b[c";
 
+/// The background query alone, for when nothing waits for the answer.
+const OSC11_QUERY: &str = "\x1b]11;?\x07";
+
 /// Is this process a background job of the terminal on stdin (`ink … &`)?
 /// The kernel stops one that changes the terminal's mode (SIGTTOU), as the
 /// query does. No foreground group (-1, or 0 from another pid namespace)
@@ -255,7 +290,7 @@ pub fn is_background_job() -> bool {
 ///
 /// Looks at the controlling terminal rather than stdin, which may be a pipe.
 #[cfg(unix)]
-pub fn wait_for_foreground() {
+pub(crate) fn wait_for_foreground() {
     use std::os::fd::AsRawFd;
 
     let Ok(tty) = std::fs::File::open("/dev/tty") else {
@@ -279,7 +314,7 @@ pub fn wait_for_foreground() {
 }
 
 #[cfg(not(unix))]
-pub fn wait_for_foreground() {}
+pub(crate) fn wait_for_foreground() {}
 
 /// Ask the terminal for its background colour; returns everything it sent
 /// back (the OSC 11 reply, if any, and the DA1 reply).
@@ -287,7 +322,6 @@ pub fn wait_for_foreground() {}
 fn query_background() -> Result<String, String> {
     use std::io::Write;
     use std::os::fd::AsRawFd;
-    use std::time::Instant;
 
     let stdin = std::io::stdin();
     let fd = stdin.as_raw_fd();
@@ -380,25 +414,17 @@ fn query_background() -> Result<String, String> {
 fn query_background() -> Result<String, String> {
     use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use std::io::Write;
-    use std::time::Instant;
 
-    // The reader asks again with the terminal already raw, and needs it to
-    // stay that way.
-    struct Restore {
-        was_raw: bool,
-    }
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            if !self.was_raw {
-                let _ = crossterm::terminal::disable_raw_mode();
-            }
-        }
-    }
-    let was_raw = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
     if crossterm::terminal::enable_raw_mode().is_err() {
         return Err("skipped (cannot set raw mode)".into());
     }
-    let _restore = Restore { was_raw };
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = crossterm::terminal::disable_raw_mode();
+        }
+    }
+    let _restore = Restore;
 
     let mut out = std::io::stdout();
     if out
@@ -547,29 +573,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn asking_again_keeps_the_last_answer_when_there_is_none() {
-        let osc = |v: u8| Background {
-            dark: v < 128,
-            source: BackgroundSource::Osc11 {
-                rgb: (v, v, v),
-                raw: String::new(),
-            },
-            query: "answered".into(),
-        };
-        let silent = || Background {
-            dark: true,
-            source: BackgroundSource::Default,
-            query: NO_REPLY.into(),
-        };
-        assert_eq!(replacement(&osc(0), osc(255)), Some(osc(255)));
-        assert_eq!(replacement(&osc(0), osc(0)), None);
-        assert_eq!(replacement(&osc(255), silent()), None);
-        let unasked = Background {
-            query: "skipped".into(),
-            ..silent()
-        };
-        assert_eq!(replacement(&unasked, osc(255)), Some(osc(255)));
-        assert_eq!(replacement(&unasked, silent()), Some(silent()));
+    fn a_reply_names_the_background() {
+        let bg = from_reply("\x1b]11;rgb:efef/f1f1/f5f5\x07").unwrap();
+        assert!(!bg.dark);
+        assert!(matches!(
+            bg.source,
+            BackgroundSource::Osc11 {
+                rgb: (0xef, 0xf1, 0xf5),
+                ..
+            }
+        ));
+        assert_eq!(from_reply("\x1b]11;nonsense\x07"), None);
     }
 
     #[test]

@@ -378,15 +378,60 @@ fn coming_back_to_the_window_picks_up_a_new_background() {
     assert!(dark < light);
 }
 
+/// Quitting right after coming back to the window: the answer is still on
+/// its way, and must not end up on the shell's command line.
+#[test]
+fn an_answer_after_quitting_is_not_typed_into_the_shell() {
+    const QUERY: &[u8] = b"\x1b]11;?";
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/test.md");
+    let mut first = answer_osc11(DARK_REPLY);
+    let (mut back, mut asked, mut replied) = (false, None, false);
+    let s = run_program_in_pty(
+        "sh",
+        &[
+            "-c",
+            "\"$0\" --theme terminal --image-protocol halfblocks \"$1\"; echo left; sleep 1",
+            env!("CARGO_BIN_EXE_ink"),
+            fixture,
+        ],
+        &[],
+        100,
+        |out, t| {
+            if let Some(reply) = first(out, t) {
+                return Some(Reply::Type(reply));
+            }
+            if !back && t > Duration::from_millis(1500) && contains(out, b"\x1b[?1049h") {
+                back = true;
+                return Some(Reply::Type([FOCUS_IN, b"q"].concat()));
+            }
+            let queries = out.windows(QUERY.len()).filter(|w| *w == QUERY).count();
+            if queries == 2 && asked.is_none() {
+                asked = Some(t);
+            }
+            if !replied && t > asked? + Duration::from_millis(200) {
+                replied = true;
+                return Some(Reply::Type(LIGHT_REPLY.to_vec()));
+            }
+            None
+        },
+    );
+    let text = String::from_utf8_lossy(&s.output);
+    assert!(replied && text.contains("left"), "{text}");
+    assert!(!text.contains("rgb:"), "{text}");
+}
+
 /// A theme with fixed colours has no use for the background, and a terminal
 /// that did not answer is not made to time out again on every focus.
 #[test]
 fn coming_back_to_the_window_asks_only_when_it_can_help() {
     let (_, queries) = with_background_replies(&["--theme", "dracula"], &[FOCUS_IN], &[]);
     assert_eq!(queries, 0);
-    let (_, queries) =
-        with_background_replies(&["--theme", "terminal"], &[FOCUS_IN, FOCUS_IN], &[]);
+    let twice = [FOCUS_IN, FOCUS_IN];
+    let (_, queries) = with_background_replies(&["--theme", "terminal"], &twice, &[]);
     assert_eq!(queries, 1);
+    // Answered at startup, then went quiet: one more question, not one each.
+    let (_, queries) = with_background_replies(&["--theme", "terminal"], &twice, &[DARK_REPLY]);
+    assert_eq!(queries, 2);
 }
 
 /// `solarized` never asks; moving on to `terminal` in the picker does.
@@ -429,13 +474,20 @@ fn a_piped_document_still_takes_keys() {
     }
 }
 
-/// The same, started in the background.
+/// The same, started in the background. The command writing the document
+/// gets to finish there.
 #[test]
 fn a_piped_reader_started_in_the_background_opens_after_fg() {
-    let s = start_in_background_then_fg("cat \"$DOC\" | \"$INK\" --image-protocol halfblocks &");
+    let s = start_in_background_then_fg(concat!(
+        "{ sleep 1; cat \"$DOC\"; printf 'pro%s\\n' duced > /dev/tty; }",
+        " | \"$INK\" --image-protocol halfblocks &"
+    ));
     let text = String::from_utf8_lossy(&s.output);
     assert!(text.contains("rc=0"), "{text}");
     assert!(contains(&s.output, b"\x1b[?1049h"), "{text}");
+    // Waiting for `fg` did not hold up the command writing the document.
+    let produced = text.find("produced").expect("the pipe was stopped");
+    assert!(produced < text.find("fg\r\n").unwrap(), "{text}");
 }
 
 #[test]

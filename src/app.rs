@@ -507,6 +507,10 @@ pub(crate) fn run_with_notice(
 ) -> Result<AppExit> {
     let mouse_capture = args.mouse_capture;
 
+    // A piped document is read by now, so stopping here does not stall
+    // whatever was writing it.
+    theme::detect::wait_for_foreground();
+
     // Probe the terminal for a graphics protocol (Kitty/iTerm2/Sixel) BEFORE
     // entering the alternate screen — the query talks over stdio. Falls back to
     // half-blocks on any non-graphics terminal or when images are disabled.
@@ -528,6 +532,7 @@ pub(crate) fn run_with_notice(
 
     let result = run_inner(&mut terminal, source, args, &graphics, notice);
 
+    input::settle_reply();
     restore_terminal()?;
     exit_if_signalled();
 
@@ -620,9 +625,6 @@ struct Reader<'g> {
     dirty: bool,
     // Set on every Resize event; the rebuild runs once events stop for 80ms.
     resize_pending: Option<std::time::Instant>,
-    // When the window last came to the front: the terminal may have switched
-    // between light and dark meanwhile. Asked once input settles.
-    background_check: Option<Instant>,
     /// The theme frames are drawn with; see [`Reader::theme`].
     theme: DrawTheme,
 }
@@ -747,7 +749,6 @@ impl<'g> Reader<'g> {
             file_missing: false,
             dirty: true,
             resize_pending: None,
-            background_check: None,
             theme: DrawTheme::resolve(&args_theme, theme_gen),
         }
     }
@@ -1719,7 +1720,6 @@ impl<'g> Reader<'g> {
         let viewport_height = size.height.saturating_sub(3);
         self.reload_watched_file(size.width, viewport_height);
         self.settle_resize(size.width, viewport_height);
-        self.settle_focus(size.width, viewport_height);
         self.drop_hidden_toc_focus(size.width);
         self.expire_flash();
         self.expire_notice();
@@ -1741,23 +1741,9 @@ impl<'g> Reader<'g> {
         }
     }
 
-    /// Back in the window: ask the terminal for its background again, and
-    /// redraw everything if it is another one. Input that comes in during
-    /// the query is lost, so wait until the click or keys that brought the
-    /// window forward are dealt with.
-    fn settle_focus(&mut self, width: u16, viewport_height: u16) {
-        let Some(at) = self.background_check else {
-            return;
-        };
-        if at.elapsed() < Duration::from_millis(150) || self.selection.dragging || input::pending()
-        {
-            return;
-        }
-        self.background_check = None;
-        if !theme::uses_background(&self.args.theme)
-            || theme::colorless()
-            || !theme::detect::refresh_background()
-        {
+    /// The terminal has another background than the one drawn for.
+    fn background_changed(&mut self, width: u16, view: View) {
+        if !theme::uses_background(&self.args.theme) {
             return;
         }
         self.theme_gen = self.theme_gen.wrapping_add(1);
@@ -1765,7 +1751,7 @@ impl<'g> Reader<'g> {
             &mut self.tabs[self.active_tab],
             &self.args,
             width,
-            viewport_height as usize,
+            view.viewport_height as usize,
             self.theme_gen,
             self.graphics,
         );
@@ -1774,7 +1760,7 @@ impl<'g> Reader<'g> {
 
     /// Switch the picker's preview to `index`. The first theme that looks at
     /// the terminal background has the terminal asked for it, if ink started
-    /// in one that does not.
+    /// in one that does not; the preview is redrawn when the answer is in.
     fn preview_theme(&mut self, index: usize, width: u16, viewport_height: usize) {
         self.overlays.theme_picker_index = index;
         self.args.theme = THEME_LIST[index].to_string();
@@ -1782,10 +1768,7 @@ impl<'g> Reader<'g> {
             && theme::detect::never_asked()
             && !theme::colorless()
         {
-            theme::detect::refresh_background();
-            if theme::detect::reply_may_arrive_late() {
-                input::discard_late_reply();
-            }
+            theme::detect::request_refresh();
         }
         // Rebuild the visible tab now; others refresh lazily when switched
         // to (theme_gen marks them stale).
@@ -2241,12 +2224,25 @@ fn run_inner(
         } else {
             Duration::from_millis(50)
         };
-        let read = input::poll_action(timeout, reader.input_mode());
-        if let Some(action) = failures.check(read)? {
-            if action == Action::FocusGained {
-                reader.background_check = Some(Instant::now());
-                continue;
-            }
+        let read = input::poll_input(timeout, reader.input_mode());
+        if let Some(input) = failures.check(read)? {
+            let action = match input {
+                input::Input::Action(action) => action,
+                // The terminal may have switched between light and dark
+                // while another window was in front.
+                input::Input::FocusGained => {
+                    if theme::uses_background(&reader.args.theme) && !theme::colorless() {
+                        theme::detect::request_refresh();
+                    }
+                    continue;
+                }
+                input::Input::Background(reply) => {
+                    if theme::detect::accept_reply(&reply) {
+                        reader.background_changed(terminal.size()?.width, view);
+                    }
+                    continue;
+                }
+            };
             if moved_layout && is_pointer(&action) {
                 if reader.dirty {
                     reader.draw(terminal, view)?;
@@ -2434,6 +2430,7 @@ fn run_suspended(
     argv: &[String],
     mouse_capture: bool,
 ) -> Result<std::process::ExitStatus, String> {
+    input::settle_reply();
     let _ = restore_terminal();
     #[cfg(unix)]
     term_signal::suspend();
