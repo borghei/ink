@@ -57,12 +57,14 @@ fn span_to_ratatui(span: &crate::layout::StyledSpan, t: &theme::Theme) -> Span<'
     let mut style = Style::default();
 
     // Always set fg from span or theme default
-    let fg = span.style.fg.as_ref().unwrap_or(&t.colors.fg);
-    style = style.fg(theme::hex_to_color(fg));
+    style = style.fg(match span.style.fg {
+        Some(fg) => theme::spec_to_color(fg),
+        None => theme::hex_to_color(&t.colors.fg),
+    });
 
     // Always set bg from span or theme default
-    if let Some(ref bg) = span.style.bg {
-        style = style.bg(theme::hex_to_color(bg));
+    if let Some(bg) = span.style.bg {
+        style = style.bg(theme::spec_to_color(bg));
     } else if let Some(ref theme_bg) = t.colors.bg {
         style = style.bg(theme::hex_to_color(theme_bg));
     }

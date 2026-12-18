@@ -15,6 +15,7 @@
 use super::table::{fit_label, wrap_text};
 use super::{add_spacing, CodeBlockSpec, LayoutContext, SpanStyle, StyledLine, StyledSpan};
 use crate::parser::frontmatter::{entries, Format};
+use crate::theme::parse_color;
 use unicode_width::UnicodeWidthStr;
 
 const LABEL: &str = " frontmatter ";
@@ -57,11 +58,11 @@ pub(super) fn layout_frontmatter(
     let border_width = inner + 4;
 
     let border = SpanStyle {
-        fg: Some(ctx.theme.colors.table_border.clone()),
+        fg: Some(parse_color(&ctx.theme.colors.table_border)),
         ..Default::default()
     };
     let key_style = SpanStyle {
-        fg: Some(ctx.theme.colors.table_header.clone()),
+        fg: Some(parse_color(&ctx.theme.colors.table_header)),
         bold: true,
         ..Default::default()
     };
@@ -76,7 +77,7 @@ pub(super) fn layout_frontmatter(
     top.push(StyledSpan {
         text: LABEL.to_string(),
         style: SpanStyle {
-            fg: Some(ctx.theme.colors.heading3.clone()),
+            fg: Some(parse_color(&ctx.theme.colors.heading3)),
             ..Default::default()
         },
     });

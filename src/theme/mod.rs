@@ -211,7 +211,7 @@ pub fn resolve_theme(name: &str) -> Theme {
 /// instead of fixing exact colours (the `terminal` theme is built from
 /// nothing else). They are spelled `ansi:red`, `ansi:bright-blue`, `ansi:0`
 /// to `ansi:15`, and `default`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ColorSpec {
     Rgb(u8, u8, u8),
     /// ANSI palette index 0–15.
@@ -268,7 +268,12 @@ pub fn hex_to_rgb(color: &str) -> (u8, u8, u8) {
 /// `level`. Palette slots and `default` are emitted as themselves at every
 /// level, so the terminal's scheme applies.
 pub fn sgr_color(color: &str, fg: bool, level: caps::ColorLevel) -> String {
-    let params = match (parse_color(color), level) {
+    sgr_spec(parse_color(color), fg, level)
+}
+
+/// [`sgr_color`] for a colour already parsed.
+pub fn sgr_spec(color: ColorSpec, fg: bool, level: caps::ColorLevel) -> String {
+    let params = match (color, level) {
         (_, caps::ColorLevel::None) => String::new(),
         (ColorSpec::Rgb(r, g, b), _) => caps::sgr_params((r, g, b), fg, level),
         (ColorSpec::Ansi(i), _) => caps::ansi16_sgr(i, fg).to_string(),
@@ -296,8 +301,13 @@ fn parse_hex(hex: &str) -> (u8, u8, u8) {
 /// when colour is off (`--color=never`, `NO_COLOR`), where the reader relies
 /// on bold, underline and reverse video instead.
 pub fn hex_to_color(color: &str) -> ratatui::style::Color {
+    spec_to_color(parse_color(color))
+}
+
+/// [`hex_to_color`] for a colour already parsed.
+pub fn spec_to_color(color: ColorSpec) -> ratatui::style::Color {
     let level = caps::tui_level();
-    match parse_color(color) {
+    match color {
         ColorSpec::Rgb(r, g, b) => caps::rgb_at_level(r, g, b, level),
         ColorSpec::Ansi(_) if level == caps::ColorLevel::None => ratatui::style::Color::Reset,
         ColorSpec::Ansi(i) => caps::ansi16_color(i),

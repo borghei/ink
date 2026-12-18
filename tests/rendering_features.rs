@@ -341,8 +341,8 @@ fn obsidian_callouts_map_types_and_ignore_fold_markers() {
     let lines = layout("> [!danger] Hot\n> x\n");
     let theme = ink_md::theme::resolve_theme("dark");
     assert_eq!(
-        find_span(&lines, "Hot").style.fg.as_deref(),
-        Some(theme.colors.admonition_caution.as_str())
+        find_span(&lines, "Hot").style.fg,
+        Some(ink_md::theme::parse_color(&theme.colors.admonition_caution))
     );
 }
 
@@ -496,8 +496,8 @@ fn inline_math_renders_in_unicode_and_code_colour() {
     let lines = layout("Energy $E=mc^2$ here.\n");
     let theme = ink_md::theme::resolve_theme("dark");
     assert_eq!(
-        find_span(&lines, "E=mc²").style.fg.as_deref(),
-        Some(theme.colors.code_fg.as_str())
+        find_span(&lines, "E=mc²").style.fg,
+        Some(ink_md::theme::parse_color(&theme.colors.code_fg))
     );
 }
 

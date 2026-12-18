@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.17.2 — 2026-12-19
+
+### Changed
+- **Large documents take less memory.** What ink keeps of a document once it is laid out is 25 to 42% smaller: 27 MB instead of 46 MB for a table of 20,000 rows, 13 MB instead of 20 MB for a list of 15,000 links. Colours are stored as values instead of text, and a link that spans several pieces of text is stored once.
+- **For Rust code that uses `ink-md` as a library:** `SpanStyle::fg` and `bg` are now `Option<ColorSpec>`, and `link_url` and `footnote` are `Option<Arc<str>>`; all four were `Option<String>`. `highlight::token_color` returns `Option<ColorSpec>`. `theme::parse_color` turns a colour string into a `ColorSpec`.
+
+### Fixed
+- **A custom theme may spell `default` in any case for inline code in tables.** `code_bg = "Default"` left a hole in striped rows.
+
 ## 0.17.1 — 2026-12-18
 
 ### Fixed

@@ -20,6 +20,7 @@ use super::{
     scan_tag_attrs, wrap_spans, LayoutContext, SpanStyle, StyledLine, StyledSpan,
 };
 use crate::image::ImageMode;
+use crate::theme::parse_color;
 use std::borrow::Cow;
 
 /// True when an inline HTML fragment is a line-break tag: `<br>`, `<br/>`,
@@ -264,7 +265,7 @@ impl HtmlStyles {
             "b" | "strong" | "summary" => (
                 SpanStyle {
                     bold: true,
-                    fg: Some(colors.bold.clone()),
+                    fg: Some(parse_color(&colors.bold)),
                     ..cur
                 },
                 false,
@@ -278,8 +279,8 @@ impl HtmlStyles {
             ),
             "code" | "kbd" | "tt" | "samp" => (
                 SpanStyle {
-                    fg: Some(colors.code_fg.clone()),
-                    bg: Some(colors.code_bg.clone()),
+                    fg: Some(parse_color(&colors.code_fg)),
+                    bg: Some(parse_color(&colors.code_bg)),
                     ..cur
                 },
                 false,
@@ -287,7 +288,7 @@ impl HtmlStyles {
             "s" | "del" | "strike" => (
                 SpanStyle {
                     strikethrough: true,
-                    fg: Some(colors.strikethrough.clone()),
+                    fg: Some(parse_color(&colors.strikethrough)),
                     ..cur
                 },
                 false,
@@ -301,9 +302,9 @@ impl HtmlStyles {
                 // (unsafe schemes and embedded controls are dropped there).
                 (
                     SpanStyle {
-                        fg: Some(colors.link.clone()),
+                        fg: Some(parse_color(&colors.link)),
                         underline: true,
-                        link_url: Some(decode_entities(href).into_owned()),
+                        link_url: Some(decode_entities(href).into()),
                         ..cur
                     },
                     false,
@@ -425,7 +426,7 @@ fn image_placeholder_span(
     StyledSpan {
         text: format!("{} {label}", crate::glyphs::current().image),
         style: SpanStyle {
-            fg: Some(ctx.theme.colors.link.clone()),
+            fg: Some(parse_color(&ctx.theme.colors.link)),
             ..style.clone()
         },
     }

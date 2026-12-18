@@ -31,7 +31,7 @@ mod timeline;
 mod tests;
 
 use super::{SpanStyle, StyledLine, StyledSpan};
-use crate::theme::Theme;
+use crate::theme::{parse_color, Theme};
 use canvas::{Class, Row};
 use graph::{Dir, Graph, Marker};
 use unicode_width::UnicodeWidthStr;
@@ -394,7 +394,7 @@ fn fit_lines(lines: Vec<StyledLine>, max: usize, lead: &str, border: &str) -> Ve
                     cur.push(StyledSpan {
                         text: lead.to_string(),
                         style: SpanStyle {
-                            fg: Some(border.to_string()),
+                            fg: Some(parse_color(border)),
                             ..Default::default()
                         },
                     });
@@ -483,7 +483,7 @@ fn class_style(theme: &Theme, class: Class) -> SpanStyle {
         Class::Bad => (&c.admonition_caution, false, false),
     };
     SpanStyle {
-        fg: Some(fg.clone()),
+        fg: Some(parse_color(fg)),
         bold,
         italic,
         ..Default::default()
@@ -719,7 +719,7 @@ fn framed_impl(
     let side = |s: &str| StyledSpan {
         text: s.to_string(),
         style: SpanStyle {
-            fg: Some(border.clone()),
+            fg: Some(parse_color(border)),
             ..Default::default()
         },
     };
@@ -801,7 +801,7 @@ fn render_sequence(
         width,
     ));
     let style = |fg: &str, bold: bool, italic: bool| SpanStyle {
-        fg: Some(fg.to_string()),
+        fg: Some(parse_color(fg)),
         bold,
         italic,
         ..Default::default()
@@ -1048,14 +1048,14 @@ fn make_header(
     line.push(StyledSpan {
         text: "╭─ ".to_string(),
         style: SpanStyle {
-            fg: Some(border_color.to_string()),
+            fg: Some(parse_color(border_color)),
             ..Default::default()
         },
     });
     line.push(StyledSpan {
         text: format!("{title} "),
         style: SpanStyle {
-            fg: Some(title_color.to_string()),
+            fg: Some(parse_color(title_color)),
             bold: true,
             ..Default::default()
         },
@@ -1068,7 +1068,7 @@ fn make_header(
     line.push(StyledSpan {
         text: format!("{}╮", "─".repeat(remaining)),
         style: SpanStyle {
-            fg: Some(border_color.to_string()),
+            fg: Some(parse_color(border_color)),
             ..Default::default()
         },
     });
@@ -1082,7 +1082,7 @@ fn make_footer(border_color: &str, margin: &str, width: usize) -> StyledLine {
     line.push(StyledSpan {
         text: format!("╰{}╯", "─".repeat(width.saturating_sub(2))),
         style: SpanStyle {
-            fg: Some(border_color.to_string()),
+            fg: Some(parse_color(border_color)),
             ..Default::default()
         },
     });

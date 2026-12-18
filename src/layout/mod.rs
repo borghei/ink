@@ -6,9 +6,10 @@ mod scripts;
 pub mod table;
 
 use crate::image::ImageMode;
-use crate::theme::Theme;
+use crate::theme::{parse_color, ColorSpec, Theme};
 use crate::Spacing;
 use comrak::nodes::{AstNode, ListType, NodeValue};
+use std::sync::Arc;
 use syntect::highlighting::ThemeSet;
 use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
@@ -63,17 +64,22 @@ pub struct StyledSpan {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpanStyle {
-    pub fg: Option<String>,
-    pub bg: Option<String>,
+    /// Parsed once, when the line is laid out: a document keeps its lines
+    /// for as long as it is open, and a colour string per span was most of
+    /// what a table or a long list held.
+    pub fg: Option<ColorSpec>,
+    pub bg: Option<ColorSpec>,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
     pub strikethrough: bool,
     pub dim: bool,
-    pub link_url: Option<String>,
+    /// Shared: a link wrapped over several lines (or a table cell's
+    /// fragments) holds one copy of its destination.
+    pub link_url: Option<Arc<str>>,
     /// On a footnote reference: the footnote's name, whose text
     /// [`LayoutResult::footnotes`] holds.
-    pub footnote: Option<String>,
+    pub footnote: Option<Arc<str>>,
 }
 
 /// Merge adjacent spans that share a style into one, so a run of same-styled
@@ -302,13 +308,15 @@ fn sanitize_lines(lines: &mut [StyledLine]) {
                 span.text = clean;
             }
             if let Some(url) = span.style.link_url.take() {
-                span.style.link_url = sanitize_url(&url);
+                // Nearly always clean: keep the shared copy then.
+                span.style.link_url =
+                    sanitize_url(&url).map(|clean| if *clean == *url { url } else { clean.into() });
             }
             // A footnote's name is shown (the popup's title, its hint), so
             // it is cleaned like text; `FootnoteSpec::name` gets the same.
             if let Some(name) = &mut span.style.footnote {
                 if let Cow::Owned(clean) = sanitize_text(name) {
-                    *name = clean;
+                    *name = clean.into();
                 }
             }
         }
@@ -477,7 +485,7 @@ fn layout_node<'a>(node: &'a AstNode<'a>, ctx: &LayoutContext, lines: &mut Vec<S
             let label = StyledSpan {
                 text: format!("[^{name}]: "),
                 style: SpanStyle {
-                    fg: Some(ctx.theme.colors.link.clone()),
+                    fg: Some(parse_color(&ctx.theme.colors.link)),
                     bold: true,
                     ..Default::default()
                 },
@@ -670,7 +678,7 @@ fn layout_heading_spans(
     // Wrap the heading text so long headings don't overflow; the colored
     // prefix goes on the first line, continuation lines align under the text.
     for span in &mut spans {
-        span.style.fg = Some(color.clone());
+        span.style.fg = Some(parse_color(color));
         span.style.bold = true;
     }
     let content_lines = wrap_spans(spans, ctx.width.saturating_sub(prefix_w), 0, 0);
@@ -681,7 +689,7 @@ fn layout_heading_spans(
             line.push(StyledSpan {
                 text: prefix.to_string(),
                 style: SpanStyle {
-                    fg: Some(color.clone()),
+                    fg: Some(parse_color(color)),
                     ..Default::default()
                 },
             });
@@ -760,7 +768,7 @@ fn layout_paragraph<'a>(node: &'a AstNode<'a>, ctx: &LayoutContext, lines: &mut 
 fn layout_display_math(latex: &str, ctx: &LayoutContext, lines: &mut Vec<StyledLine>) {
     const INDENT: usize = 4;
     let style = SpanStyle {
-        fg: Some(ctx.theme.colors.code_fg.clone()),
+        fg: Some(parse_color(&ctx.theme.colors.code_fg)),
         ..Default::default()
     };
     let room = ctx.width.saturating_sub(INDENT).max(1);
@@ -887,9 +895,9 @@ fn image_block_lines(
                 crate::glyphs::current().image
             ),
             style: SpanStyle {
-                fg: Some(ctx.theme.colors.link_url.clone()),
+                fg: Some(parse_color(&ctx.theme.colors.link_url)),
                 italic: true,
-                link_url: link.map(str::to_string),
+                link_url: link.map(Arc::from),
                 ..Default::default()
             },
         });
@@ -981,7 +989,7 @@ fn image_backdrop(theme: &Theme) -> (u8, u8, u8) {
     }
     // A `default` foreground says nothing about the theme's darkness; ask
     // the terminal instead.
-    if crate::theme::parse_color(&theme.colors.fg) == crate::theme::ColorSpec::Default {
+    if parse_color(&theme.colors.fg) == ColorSpec::Default {
         return if crate::theme::detect::is_dark_background() {
             (0, 0, 0)
         } else {
@@ -1109,9 +1117,9 @@ fn push_image_caption(
     caption.push(StyledSpan {
         text: format!("  {text}"),
         style: SpanStyle {
-            fg: Some(ctx.theme.colors.link_url.clone()),
+            fg: Some(parse_color(&ctx.theme.colors.link_url)),
             italic: true,
-            link_url: link.map(str::to_string),
+            link_url: link.map(Arc::from),
             ..Default::default()
         },
     });
@@ -1253,7 +1261,7 @@ fn layout_code_block(info: &str, literal: &str, ctx: &LayoutContext, lines: &mut
                 g.tr
             ),
             style: SpanStyle {
-                fg: Some(ctx.theme.colors.table_border.clone()),
+                fg: Some(parse_color(&ctx.theme.colors.table_border)),
 
                 ..Default::default()
             },
@@ -1265,7 +1273,7 @@ fn layout_code_block(info: &str, literal: &str, ctx: &LayoutContext, lines: &mut
         header.push(StyledSpan {
             text: format!("{}{}", g.tl, g.h),
             style: SpanStyle {
-                fg: Some(ctx.theme.colors.table_border.clone()),
+                fg: Some(parse_color(&ctx.theme.colors.table_border)),
 
                 ..Default::default()
             },
@@ -1273,7 +1281,7 @@ fn layout_code_block(info: &str, literal: &str, ctx: &LayoutContext, lines: &mut
         header.push(StyledSpan {
             text: label,
             style: SpanStyle {
-                fg: Some(ctx.theme.colors.heading3.clone()),
+                fg: Some(parse_color(&ctx.theme.colors.heading3)),
 
                 ..Default::default()
             },
@@ -1281,7 +1289,7 @@ fn layout_code_block(info: &str, literal: &str, ctx: &LayoutContext, lines: &mut
         header.push(StyledSpan {
             text: format!("{}{}", g.h.repeat(remaining), g.tr),
             style: SpanStyle {
-                fg: Some(ctx.theme.colors.table_border.clone()),
+                fg: Some(parse_color(&ctx.theme.colors.table_border)),
 
                 ..Default::default()
             },
@@ -1295,11 +1303,11 @@ fn layout_code_block(info: &str, literal: &str, ctx: &LayoutContext, lines: &mut
         .highlight
         .then(|| crate::highlight::highlight_code(lang, &ctx.theme.code_theme, literal));
     let border_style = SpanStyle {
-        fg: Some(ctx.theme.colors.table_border.clone()),
+        fg: Some(parse_color(&ctx.theme.colors.table_border)),
         ..Default::default()
     };
     let plain_style = SpanStyle {
-        fg: Some(ctx.theme.colors.code_fg.clone()),
+        fg: Some(parse_color(&ctx.theme.colors.code_fg)),
         ..Default::default()
     };
 
@@ -1320,7 +1328,7 @@ fn layout_code_block(info: &str, literal: &str, ctx: &LayoutContext, lines: &mut
                     style: SpanStyle {
                         fg: Some(
                             crate::highlight::token_color(*color)
-                                .unwrap_or_else(|| ctx.theme.colors.fg.clone()),
+                                .unwrap_or_else(|| parse_color(&ctx.theme.colors.fg)),
                         ),
                         ..Default::default()
                     },
@@ -1373,7 +1381,7 @@ fn layout_code_block(info: &str, literal: &str, ctx: &LayoutContext, lines: &mut
             g.br
         ),
         style: SpanStyle {
-            fg: Some(ctx.theme.colors.table_border.clone()),
+            fg: Some(parse_color(&ctx.theme.colors.table_border)),
             ..Default::default()
         },
     });
@@ -1493,7 +1501,7 @@ fn layout_blockquote<'a>(
         let icons = crate::glyphs::current().admonition;
         let icon = icons[adm.kind as usize];
         let header_style = SpanStyle {
-            fg: Some(bar_color.clone()),
+            fg: Some(parse_color(bar_color)),
             bold: true,
             ..Default::default()
         };
@@ -1565,13 +1573,13 @@ fn layout_blockquote<'a>(
         line.push(StyledSpan {
             text: crate::glyphs::current().quote_bar.to_string(),
             style: SpanStyle {
-                fg: Some(bar_color.clone()),
+                fg: Some(parse_color(bar_color)),
                 ..Default::default()
             },
         });
         for mut span in inner_line.spans {
             if span.style.fg.is_none() {
-                span.style.fg = Some(ctx.theme.colors.blockquote_text.clone());
+                span.style.fg = Some(parse_color(&ctx.theme.colors.blockquote_text));
                 span.style.italic = true;
             }
             line.push(span);
@@ -1779,7 +1787,7 @@ fn layout_list<'a>(
                     line.push(StyledSpan {
                         text: icon.to_string(),
                         style: SpanStyle {
-                            fg: Some(color.clone()),
+                            fg: Some(parse_color(color)),
                             ..Default::default()
                         },
                     });
@@ -1787,7 +1795,7 @@ fn layout_list<'a>(
                     line.push(StyledSpan {
                         text: marker.clone(),
                         style: SpanStyle {
-                            fg: Some(marker_color.clone()),
+                            fg: Some(parse_color(marker_color)),
                             ..Default::default()
                         },
                     });
@@ -1847,11 +1855,11 @@ fn layout_description_list<'a>(
     };
     let term_style = SpanStyle {
         bold: true,
-        fg: Some(ctx.theme.colors.bold.clone()),
+        fg: Some(parse_color(&ctx.theme.colors.bold)),
         ..Default::default()
     };
     let marker_style = SpanStyle {
-        fg: Some(ctx.theme.colors.list_bullet.clone()),
+        fg: Some(parse_color(&ctx.theme.colors.list_bullet)),
         ..Default::default()
     };
     let marker = format!("  {} ", crate::glyphs::current().pointer);
@@ -1925,7 +1933,7 @@ fn layout_hr(ctx: &LayoutContext, lines: &mut Vec<StyledLine>) {
             format!("{side}{}{side}", g.hr_mid)
         },
         style: SpanStyle {
-            fg: Some(ctx.theme.colors.hr.clone()),
+            fg: Some(parse_color(&ctx.theme.colors.hr)),
             ..Default::default()
         },
     });
@@ -2014,8 +2022,8 @@ fn collect_inline_seq<'a>(
                 spans.push(StyledSpan {
                     text: c.literal.clone(),
                     style: SpanStyle {
-                        fg: Some(ctx.theme.colors.code_fg.clone()),
-                        bg: Some(ctx.theme.colors.code_bg.clone()),
+                        fg: Some(parse_color(&ctx.theme.colors.code_fg)),
+                        bg: Some(parse_color(&ctx.theme.colors.code_bg)),
                         ..parent_style.clone()
                     },
                 });
@@ -2032,7 +2040,7 @@ fn collect_inline_seq<'a>(
             NodeValue::Strong => {
                 let style = SpanStyle {
                     bold: true,
-                    fg: Some(ctx.theme.colors.bold.clone()),
+                    fg: Some(parse_color(&ctx.theme.colors.bold)),
                     ..parent_style.clone()
                 };
                 drop(data);
@@ -2042,7 +2050,7 @@ fn collect_inline_seq<'a>(
             NodeValue::Strikethrough => {
                 let style = SpanStyle {
                     strikethrough: true,
-                    fg: Some(ctx.theme.colors.strikethrough.clone()),
+                    fg: Some(parse_color(&ctx.theme.colors.strikethrough)),
                     ..parent_style.clone()
                 };
                 drop(data);
@@ -2050,9 +2058,9 @@ fn collect_inline_seq<'a>(
                 continue;
             }
             NodeValue::Link(link) => {
-                let url = link.url.clone();
+                let url = Arc::from(link.url.as_str());
                 let style = SpanStyle {
-                    fg: Some(ctx.theme.colors.link.clone()),
+                    fg: Some(parse_color(&ctx.theme.colors.link)),
                     underline: true,
                     link_url: Some(url),
                     ..parent_style.clone()
@@ -2064,9 +2072,10 @@ fn collect_inline_seq<'a>(
             NodeValue::WikiLink(wl) => {
                 let target = wl.url.trim();
                 let style = SpanStyle {
-                    fg: Some(ctx.theme.colors.link.clone()),
+                    fg: Some(parse_color(&ctx.theme.colors.link)),
                     underline: true,
-                    link_url: (!target.is_empty()).then(|| crate::wikilink::resolve_target(target)),
+                    link_url: (!target.is_empty())
+                        .then(|| crate::wikilink::resolve_target(target).into()),
                     ..parent_style.clone()
                 };
                 drop(data);
@@ -2079,7 +2088,7 @@ fn collect_inline_seq<'a>(
                 spans.push(StyledSpan {
                     text: format!("{} {alt_display}", crate::glyphs::current().image),
                     style: SpanStyle {
-                        fg: Some(ctx.theme.colors.link.clone()),
+                        fg: Some(parse_color(&ctx.theme.colors.link)),
 
                         ..Default::default()
                     },
@@ -2089,8 +2098,8 @@ fn collect_inline_seq<'a>(
                 spans.push(StyledSpan {
                     text: format!("[^{}]", fr.name),
                     style: SpanStyle {
-                        fg: Some(ctx.theme.colors.link.clone()),
-                        footnote: Some(fr.name.clone()),
+                        fg: Some(parse_color(&ctx.theme.colors.link)),
+                        footnote: Some(fr.name.as_str().into()),
                         ..Default::default()
                     },
                 });
@@ -2101,7 +2110,7 @@ fn collect_inline_seq<'a>(
                 spans.push(StyledSpan {
                     text: math::render_inline(&math.literal, crate::glyphs::current().ascii),
                     style: SpanStyle {
-                        fg: Some(ctx.theme.colors.code_fg.clone()),
+                        fg: Some(parse_color(&ctx.theme.colors.code_fg)),
                         italic: true,
                         ..parent_style.clone()
                     },
@@ -2162,9 +2171,9 @@ fn split_text_with_urls(
                 spans.push(StyledSpan {
                     text: url.to_string(),
                     style: SpanStyle {
-                        fg: Some(ctx.theme.colors.link.clone()),
+                        fg: Some(parse_color(&ctx.theme.colors.link)),
                         underline: true,
-                        link_url: Some(url.to_string()),
+                        link_url: Some(url.into()),
                         ..parent_style.clone()
                     },
                 });
@@ -3184,7 +3193,7 @@ mod footnotes {
         let names: Vec<_> = r.lines[0]
             .spans
             .iter()
-            .filter_map(|s| s.style.footnote.clone())
+            .filter_map(|s| s.style.footnote.as_deref())
             .collect();
         assert_eq!(names, ["a", "b"]);
         // Ordinary text and the definitions' labels carry none.
@@ -3260,7 +3269,7 @@ mod highlight_cache {
     use super::*;
     use comrak::{parse_document, Arena};
 
-    type Drawn = Vec<Vec<(String, Option<String>)>>;
+    type Drawn = Vec<Vec<(String, Option<ColorSpec>)>>;
 
     /// Each test's code is its own (`tag`), so no other test can have
     /// warmed the cache for it: the first layout here is a cold one.
@@ -3307,7 +3316,7 @@ mod highlight_cache {
             .map(|l| {
                 l.spans
                     .iter()
-                    .map(|s| (s.text.clone(), s.style.fg.clone()))
+                    .map(|s| (s.text.clone(), s.style.fg))
                     .collect()
             })
             .collect()
@@ -3345,22 +3354,26 @@ mod highlight_cache {
         assert_eq!(ansi, layout(&src, "terminal", true));
         assert_ne!(dark, light);
         // The terminal theme's code is in palette colours, the others' in RGB.
-        let keyword_fgs = |drawn: &Drawn| -> Vec<String> {
+        let keyword_fgs = |drawn: &Drawn| -> Vec<ColorSpec> {
             drawn
                 .iter()
                 .flatten()
                 .filter(|(t, _)| t == "fn")
-                .filter_map(|(_, fg)| fg.clone())
+                .filter_map(|(_, fg)| *fg)
                 .collect()
         };
         assert!(!keyword_fgs(&ansi).is_empty());
         assert!(
-            keyword_fgs(&ansi).iter().all(|c| c.starts_with("ansi:")),
+            keyword_fgs(&ansi)
+                .iter()
+                .all(|c| matches!(c, ColorSpec::Ansi(_))),
             "{:?}",
             keyword_fgs(&ansi)
         );
         assert!(
-            keyword_fgs(&dark).iter().all(|c| c.starts_with('#')),
+            keyword_fgs(&dark)
+                .iter()
+                .all(|c| matches!(c, ColorSpec::Rgb(..))),
             "{:?}",
             keyword_fgs(&dark)
         );

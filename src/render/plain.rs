@@ -81,11 +81,11 @@ pub fn render_plain_with_color(source: &str, args: &Args, color: bool) -> Result
                 codes.push("2");
             }
             if span.style.fg.is_some() || span.style.bg.is_some() {
-                if let Some(ref fg) = span.style.fg {
-                    output.push_str(&theme::sgr_color(fg, true, depth));
+                if let Some(fg) = span.style.fg {
+                    output.push_str(&theme::sgr_spec(fg, true, depth));
                 }
-                if let Some(ref bg) = span.style.bg {
-                    output.push_str(&theme::sgr_color(bg, false, depth));
+                if let Some(bg) = span.style.bg {
+                    output.push_str(&theme::sgr_spec(bg, false, depth));
                 }
             }
             if !codes.is_empty() {
