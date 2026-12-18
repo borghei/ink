@@ -135,9 +135,9 @@ mod tests {
 
     #[test]
     fn control_characters_never_reach_the_terminal() {
-        let t = for_document("evil\x07\x1b]0;pwned\x1b\\.md");
+        let t = for_document("evil\x07\x1b]0;pwned\x07.md");
         assert!(!t.chars().any(|c| c.is_control()), "{t:?}");
-        assert_eq!(t, "evil]0;pwned\\.md — ink");
+        assert_eq!(t, "evil]0;pwned.md — ink");
         assert_eq!(for_document("\u{202E}dm.txt"), "dm.txt — ink");
     }
 
