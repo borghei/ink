@@ -38,6 +38,16 @@ fn run_in_pty_ctl(
     args: &[&str],
     envs: &[(&str, &str)],
     width: u16,
+    respond: impl FnMut(&[u8], Duration) -> Option<Reply>,
+) -> Session {
+    run_program_in_pty(env!("CARGO_BIN_EXE_ink"), args, envs, width, respond)
+}
+
+fn run_program_in_pty(
+    program: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    width: u16,
     mut respond: impl FnMut(&[u8], Duration) -> Option<Reply>,
 ) -> Session {
     let (mut master, slave) = open_pty(width);
@@ -47,7 +57,7 @@ fn run_in_pty_ctl(
     // Links a test follows are written here, never opened in a browser.
     let opened = config_home.path().join("opened-urls");
 
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ink"));
+    let mut cmd = Command::new(program);
     cmd.args(args)
         .env("TERM", "xterm-256color")
         .env("XDG_CONFIG_HOME", config_home.path())
@@ -228,6 +238,34 @@ fn an_explicit_theme_never_queries_the_terminal() {
     assert!(String::from_utf8_lossy(&s.output).contains("dracula (from --theme)"));
 }
 
+/// A background job must not touch the terminal's mode: the kernel would
+/// stop it (SIGTTOU) before it printed anything.
+#[test]
+fn a_background_job_prints_without_querying_the_terminal() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/terminal_theme.md"
+    );
+    let s = run_program_in_pty(
+        "sh",
+        &[
+            "-c",
+            "set -m; \"$0\" --plain --theme terminal \"$1\" & wait; echo finished",
+            env!("CARGO_BIN_EXE_ink"),
+            fixture,
+        ],
+        &[],
+        100,
+        |_, _| None,
+    );
+    let text = String::from_utf8_lossy(&s.output);
+    assert!(
+        text.contains("Terminal theme") && text.contains("finished"),
+        "{text}"
+    );
+    assert!(!contains(&s.output, b"\x1b]11;?"), "{text}");
+}
+
 #[test]
 fn the_reader_uses_the_light_theme_and_leaves_no_reply_on_screen() {
     let mut osc = answer_osc11(b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c");
@@ -363,6 +401,45 @@ fn no_mouse_also_applies_to_the_file_browser() {
     for seq in MOUSE_ON {
         assert!(!contains(&s.output, seq));
     }
+}
+
+/// Where `needle` first starts in `hay`.
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+const TITLE_PUSH: &[u8] = b"\x1b[22;0t";
+const TITLE_POP: &[u8] = b"\x1b[23;0t";
+
+/// The reader names the file in the terminal's title, between saving the
+/// terminal's own title and putting it back on exit.
+#[test]
+fn the_reader_puts_the_file_name_in_the_title() {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/test.md");
+    let s = run_in_pty(
+        &["--theme", "dark", "--image-protocol", "halfblocks", fixture],
+        &[],
+        quit_when_up(),
+    );
+    let push = find(&s.output, TITLE_PUSH).expect("title not saved");
+    let title = find(&s.output, "\x1b]0;test.md — ink\x07".as_bytes()).expect("no title");
+    let pop = find(&s.output, TITLE_POP).expect("title not restored");
+    assert!(push < title && title < pop, "{push} {title} {pop}");
+}
+
+#[test]
+fn the_file_browser_puts_the_directory_in_the_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = dir.path().join("my-notes");
+    std::fs::create_dir(&docs).unwrap();
+    std::fs::write(docs.join("a.md"), "# a\n").unwrap();
+    let s = run_in_pty(
+        &["--theme", "dark", docs.to_str().unwrap()],
+        &[],
+        quit_when_up(),
+    );
+    assert!(contains(&s.output, "\x1b]0;my-notes/ — ink\x07".as_bytes()));
+    assert!(contains(&s.output, TITLE_POP));
 }
 
 /// Any extended (256 / 24-bit) colour selection in the output?

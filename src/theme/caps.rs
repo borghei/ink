@@ -483,6 +483,14 @@ pub fn rgb_to_256(r: u8, g: u8, b: u8) -> u8 {
     (16 + 36 * comp(r) + 6 * comp(g) + comp(b)) as u8
 }
 
+/// The grey that [`rgb_to_256`] sends to the ramp step nearest to `level`
+/// (0–255). Step `i` is drawn as `8 + 10 * i`, but `rgb_to_256` spreads the
+/// steps over 8 to 248, so a level passed straight through lands too dark.
+pub fn grey_ramp(level: f32) -> u8 {
+    let step = ((level - 8.0) / 10.0).round().clamp(0.0, 23.0) as u16;
+    (8 + (step * 240).div_ceil(23)) as u8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +501,16 @@ mod tests {
                 .find(|(k, v)| *k == name && !v.is_empty())
                 .map(|(_, v)| v.to_string())
         }
+    }
+
+    #[test]
+    fn grey_ramp_picks_the_nearest_step() {
+        for step in 0..24u8 {
+            let g = grey_ramp(f32::from(8 + 10 * step));
+            assert_eq!(rgb_to_256(g, g, g), 232 + step);
+        }
+        assert_eq!(grey_ramp(0.0), 8);
+        assert_eq!(grey_ramp(255.0), 248);
     }
 
     #[test]

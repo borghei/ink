@@ -243,6 +243,7 @@ pub(crate) fn restore_terminal() -> io::Result<()> {
         io::stdout(),
         DisableMouseCapture,
         LeaveAlternateScreen,
+        crate::title::pop(),
         crossterm::cursor::Show
     );
     raw.and(screen)
@@ -254,7 +255,7 @@ pub(crate) fn restore_terminal() -> io::Result<()> {
 /// return from `$EDITOR`.
 pub(crate) fn enter_tui(mouse_capture: bool) -> io::Result<()> {
     enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen)?;
+    execute!(io::stdout(), crate::title::push(), EnterAlternateScreen)?;
     if mouse_capture {
         execute!(io::stdout(), EnableMouseCapture)?;
     }
@@ -1828,6 +1829,9 @@ impl<'g> Reader<'g> {
 
     /// Draw the reader, and mark it clean.
     fn draw(&mut self, terminal: &mut Tui, view: View) -> Result<()> {
+        crate::title::set(&crate::title::for_document(
+            &self.tabs[self.active_tab].filename,
+        ));
         terminal.draw(|frame| self.render(frame, view))?;
         self.dirty = false;
         Ok(())

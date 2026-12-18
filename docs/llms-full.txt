@@ -165,7 +165,7 @@ preset = "emacs"        # default | vim | emacs
 ## Links
 - Repository: https://github.com/borghei/ink
 - Website: https://borghei.github.io/ink/
-- Changelog: https://borghei.github.io/ink/changelog.html (one anchor per release, id v<version>, e.g. #v0.16.0)
+- Changelog: https://borghei.github.io/ink/changelog.html (one anchor per release, id v<version>, e.g. #v0.17.0)
 - Author: Amin Borghei <borghei.mohammadamin@gmail.com>
 - Crates.io: https://crates.io/crates/ink-md (install with `cargo install ink-md`, Rust 1.90+)
 - Install script (macOS/Linux): `curl -fsSL https://raw.githubusercontent.com/borghei/ink/main/install.sh | sh` (picks the glibc or static musl build; pin with INK_VERSION=v0.14.0, target dir INK_INSTALL_DIR)

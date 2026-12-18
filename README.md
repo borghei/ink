@@ -96,6 +96,7 @@ Thanks to everyone who has sent a pull request:
 - [@marcelmanz](https://github.com/marcelmanz) for `gg` to jump to the top ([#46](https://github.com/borghei/ink/pull/46))
 - [@xuoe](https://github.com/xuoe) for the Nix flake ([#64](https://github.com/borghei/ink/pull/64))
 - [@Oseenix](https://github.com/Oseenix) for two-dimensional display math and wide mermaid diagrams ([#66](https://github.com/borghei/ink/pull/66), [#67](https://github.com/borghei/ink/pull/67))
+- [@elementalvoid](https://github.com/elementalvoid) for row stripes and popup shading in the `terminal` theme ([#71](https://github.com/borghei/ink/pull/71))
 
 ## License
 

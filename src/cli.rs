@@ -307,7 +307,15 @@ pub fn run() -> Result<()> {
     // terminal on both ends: the reply arrives on stdin, and a pipe would
     // never answer.
     if (theme::follows_background(&theme) || theme == "terminal") && uses_background(&cli, color) {
-        theme::detect::init_background(stdout_tty && std::io::stdin().is_terminal());
+        // A background job that only prints skips the query, which would
+        // suspend it. The reader needs the foreground anyway: it stops here
+        // and asks once `fg` brings it back.
+        let reader = cli.command.is_none() && !cli.plain;
+        theme::detect::init_background(
+            stdout_tty
+                && std::io::stdin().is_terminal()
+                && (reader || !theme::detect::is_background_job()),
+        );
     }
 
     // Handle subcommands

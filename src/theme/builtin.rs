@@ -1,3 +1,4 @@
+use super::caps::ColorLevel;
 use super::{Theme, ThemeColors};
 
 // Design system notes:
@@ -572,7 +573,7 @@ pub fn terminal() -> Theme {
             strikethrough: c("ansi:bright-black"),
             code_fg: c("ansi:yellow"),
             code_bg: c("default"),
-            code_block_bg: stripe(super::detect::background()),
+            code_block_bg: stripe(super::detect::background(), super::caps::caps().depth),
             link: c("ansi:blue"),
             link_url: c("ansi:bright-black"),
             blockquote_bar: c("ansi:bright-black"),
@@ -604,21 +605,43 @@ pub fn terminal() -> Theme {
 /// Alternate table rows and popups in the `terminal` theme: the reported
 /// background moved 6% toward white (dark) or black (light). No palette slot
 /// sits near the background in every scheme (light schemes disagree on
-/// black and white). Without a reported background, the slot most schemes
-/// keep there.
-fn stripe(bg: &super::detect::Background) -> String {
-    let super::detect::BackgroundSource::Osc11 { rgb: (r, g, b), .. } = bg.source else {
-        return if bg.dark { "ansi:black" } else { "ansi:white" }.to_string();
+/// black and white).
+///
+/// At 256 colours that shade becomes the nearest step of the grey ramp: the
+/// colour cube is too coarse for it, and turns a dark blue-green into teal.
+/// At 16, or when only `COLORFGBG` named the background, it is the palette
+/// slot most schemes keep near the background. With nothing known about the
+/// background there is no stripe: a guess of "dark" would put dark text on
+/// black in a light terminal.
+fn stripe(bg: &super::detect::Background, depth: ColorLevel) -> String {
+    use super::detect::BackgroundSource;
+    let slot = if bg.dark { "ansi:black" } else { "ansi:white" };
+    let (r, g, b) = match bg.source {
+        BackgroundSource::Osc11 { rgb, .. } => rgb,
+        BackgroundSource::Colorfgbg(_) => return slot.to_string(),
+        BackgroundSource::Default => return "default".to_string(),
     };
     let target = if bg.dark { 255.0 } else { 0.0 };
-    let mix = |v: u8| (f32::from(v) + (target - f32::from(v)) * 0.06).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", mix(r), mix(g), mix(b))
+    let mix = |v: u8| f32::from(v) + (target - f32::from(v)) * 0.06;
+    let (r, g, b) = (mix(r), mix(g), mix(b));
+    match depth {
+        ColorLevel::TrueColor => {
+            let hex = |v: f32| v.round() as u8;
+            format!("#{:02x}{:02x}{:02x}", hex(r), hex(g), hex(b))
+        }
+        ColorLevel::Ansi256 => {
+            let grey = super::caps::grey_ramp(0.2126 * r + 0.7152 * g + 0.0722 * b);
+            format!("#{grey:02x}{grey:02x}{grey:02x}")
+        }
+        ColorLevel::Ansi16 | ColorLevel::None => slot.to_string(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::caps::rgb_to_256;
     use super::super::detect::{Background, BackgroundSource};
-    use super::stripe;
+    use super::{stripe, ColorLevel};
 
     fn bg(dark: bool, source: BackgroundSource) -> Background {
         Background {
@@ -628,18 +651,56 @@ mod tests {
         }
     }
 
+    fn osc(dark: bool, rgb: (u8, u8, u8)) -> Background {
+        bg(
+            dark,
+            BackgroundSource::Osc11 {
+                rgb,
+                raw: String::new(),
+            },
+        )
+    }
+
     #[test]
     fn stripe_follows_the_reported_background() {
-        let osc = |rgb| BackgroundSource::Osc11 {
-            rgb,
-            raw: String::new(),
-        };
-        assert_eq!(stripe(&bg(true, osc((0x2e, 0x34, 0x40)))), "#3b404b");
-        assert_eq!(stripe(&bg(false, osc((0xec, 0xef, 0xf4)))), "#dee1e5");
-        assert_eq!(stripe(&bg(true, BackgroundSource::Default)), "ansi:black");
-        assert_eq!(
-            stripe(&bg(false, BackgroundSource::Colorfgbg("0;15".into()))),
-            "ansi:white"
-        );
+        let at = |dark, rgb| stripe(&osc(dark, rgb), ColorLevel::TrueColor);
+        assert_eq!(at(true, (0x2e, 0x34, 0x40)), "#3b404b");
+        assert_eq!(at(false, (0xec, 0xef, 0xf4)), "#dee1e5");
+    }
+
+    /// Only a background something reported gets a stripe: "dark" is also
+    /// the answer when nothing is known.
+    #[test]
+    fn stripe_without_a_reported_colour() {
+        for depth in [
+            ColorLevel::TrueColor,
+            ColorLevel::Ansi256,
+            ColorLevel::Ansi16,
+        ] {
+            let of = |dark, source| stripe(&bg(dark, source), depth);
+            let env = |v: &str| BackgroundSource::Colorfgbg(v.into());
+            assert_eq!(of(true, BackgroundSource::Default), "default");
+            assert_eq!(of(false, env("0;15")), "ansi:white");
+            assert_eq!(of(true, env("15;0")), "ansi:black");
+        }
+    }
+
+    /// Below truecolor the stripe stays a neutral shade next to the
+    /// background, never a hue from the colour cube or the border colour.
+    #[test]
+    fn stripe_stays_subtle_below_truecolor() {
+        for (dark, rgb, index) in [
+            (true, (0x00, 0x2b, 0x36), 236),  // Solarized Dark
+            (true, (0x1e, 0x1e, 0x2e), 236),  // Catppuccin Mocha
+            (true, (0x00, 0x00, 0x00), 233),  // black
+            (false, (0xef, 0xf1, 0xf5), 254), // Catppuccin Latte
+            (false, (0xff, 0xff, 0xff), 255), // white
+        ] {
+            let bg = osc(dark, rgb);
+            let (r, g, b) = crate::theme::hex_to_rgb(&stripe(&bg, ColorLevel::Ansi256));
+            assert_eq!(rgb_to_256(r, g, b), index, "{rgb:?}");
+            let slot = if dark { "ansi:black" } else { "ansi:white" };
+            assert_eq!(stripe(&bg, ColorLevel::Ansi16), slot);
+        }
     }
 }

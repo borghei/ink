@@ -38,6 +38,7 @@ pub fn browse(dir: &Path, theme_name: &str, mouse_capture: bool) -> Result<Optio
     }
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
+    crate::title::set(&crate::title::for_directory(dir));
 
     let result = browse_inner(&mut terminal, dir, &files, theme_name);
 
