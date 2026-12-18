@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **`ink README.md &` followed by `fg` opens the reader.** On macOS it exited with `Interrupted system call`. The reader and the file browser now wait for the foreground before they touch the terminal.
+
 ## 0.17.0 — 2026-12-18
 
 ### Added

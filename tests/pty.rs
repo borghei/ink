@@ -266,6 +266,51 @@ fn a_background_job_prints_without_querying_the_terminal() {
     assert!(!contains(&s.output, b"\x1b]11;?"), "{text}");
 }
 
+/// Types `start` into an interactive bash, then `fg`, and quits ink once it
+/// is up (`$INK` and `$DOC` name the binary and a document).
+fn start_in_background_then_fg(start: &str) -> Session {
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/test.md");
+    let start = format!("{start}\n");
+    let mut osc = answer_osc11(b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c");
+    let mut quit = quit_when_up();
+    let mut step = 0;
+    run_program_in_pty(
+        "bash",
+        &["--norc", "--noprofile", "-i"],
+        &[
+            ("INK", env!("CARGO_BIN_EXE_ink")),
+            ("DOC", fixture),
+            ("BASH_SILENCE_DEPRECATION_WARNING", "1"),
+        ],
+        100,
+        move |out, t| {
+            // ink is gone when it has left the alternate screen, or failed.
+            let left = contains(out, b"\x1b[?1049l") || contains(out, b"ink: ");
+            let line: &[u8] = match step {
+                0 if t > Duration::from_millis(500) => start.as_bytes(),
+                1 if t > Duration::from_millis(2500) => b"fg\n",
+                2 if left => b"echo rc=$?; exit\n",
+                2 => return osc(out, t).or_else(|| quit(out, t)).map(Reply::Type),
+                _ => return None,
+            };
+            step += 1;
+            Some(Reply::Type(line.to_vec()))
+        },
+    )
+}
+
+/// `ink README.md &`, then `fg`: the reader waits for the foreground before
+/// it touches the terminal, then asks for the background and opens.
+#[test]
+fn a_reader_started_in_the_background_opens_after_fg() {
+    let s = start_in_background_then_fg("\"$INK\" --image-protocol halfblocks \"$DOC\" &");
+    let text = String::from_utf8_lossy(&s.output);
+    assert!(text.contains("rc=0"), "{text}");
+    let query = find(&s.output, b"\x1b]11;?").expect("no background query");
+    let up = find(&s.output, b"\x1b[?1049h").expect("reader did not start");
+    assert!(query < up);
+}
+
 #[test]
 fn the_reader_uses_the_light_theme_and_leaves_no_reply_on_screen() {
     let mut osc = answer_osc11(b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c");

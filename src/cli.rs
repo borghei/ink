@@ -301,6 +301,17 @@ pub fn run() -> Result<()> {
     // colours off (attributes only).
     theme::caps::set_tui_level(theme::caps::color_enabled(cli.color, true));
 
+    // The reader and the file browser own the terminal: started in the
+    // background, they wait for `fg` before the first query.
+    let reader = cli.command.is_none()
+        && !cli.plain
+        && cli.line_range.is_empty()
+        && !cli.list_themes
+        && stdout_tty;
+    if reader {
+        theme::detect::wait_for_foreground();
+    }
+
     let (theme, theme_origin) = theme_choice(&cli.theme, &user_config);
     // `auto`, `github` and `terminal` ask the terminal for its background
     // colour (OSC 11) once, now, before anything owns the screen. Only with a
@@ -308,9 +319,7 @@ pub fn run() -> Result<()> {
     // never answer.
     if (theme::follows_background(&theme) || theme == "terminal") && uses_background(&cli, color) {
         // A background job that only prints skips the query, which would
-        // suspend it. The reader needs the foreground anyway: it stops here
-        // and asks once `fg` brings it back.
-        let reader = cli.command.is_none() && !cli.plain;
+        // suspend it. The reader is in the foreground by now.
         theme::detect::init_background(
             stdout_tty
                 && std::io::stdin().is_terminal()

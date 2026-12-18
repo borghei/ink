@@ -186,6 +186,39 @@ pub fn is_background_job() -> bool {
     false
 }
 
+/// Stop until the shell brings this job to the foreground (`ink … &`, then
+/// `fg`), as full-screen programs do before they touch the terminal. Left
+/// to itself, the first change of terminal mode stops the process halfway
+/// through the call, and on macOS that call then fails with EINTR.
+///
+/// Looks at the controlling terminal rather than stdin, which may be a pipe.
+#[cfg(unix)]
+pub fn wait_for_foreground() {
+    use std::os::fd::AsRawFd;
+
+    let Ok(tty) = std::fs::File::open("/dev/tty") else {
+        return;
+    };
+    // Each pass stops here until a SIGCONT; `bg` continues the job without
+    // the terminal, so look again. Bounded, because the signal does nothing
+    // when it is ignored or the process group is orphaned.
+    for _ in 0..100 {
+        // SAFETY: reads process and terminal state, then signals this
+        // process's own group, the way a shell waits for its terminal.
+        unsafe {
+            let foreground = libc::tcgetpgrp(tty.as_raw_fd());
+            if foreground <= 0 || foreground == libc::getpgrp() {
+                return;
+            }
+            libc::kill(0, libc::SIGTTIN);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(not(unix))]
+pub fn wait_for_foreground() {}
+
 /// Ask the terminal for its background colour; returns everything it sent
 /// back (the OSC 11 reply, if any, and the DA1 reply).
 #[cfg(unix)]
