@@ -302,10 +302,11 @@ pub fn run() -> Result<()> {
     theme::caps::set_tui_level(theme::caps::color_enabled(cli.color, true));
 
     let (theme, theme_origin) = theme_choice(&cli.theme, &user_config);
-    // `auto` and `github` ask the terminal for its background colour (OSC 11)
-    // once, now, before anything owns the screen. Only with a terminal on both
-    // ends: the reply arrives on stdin, and a pipe would never answer.
-    if theme::follows_background(&theme) && uses_background(&cli, color) {
+    // `auto`, `github` and `terminal` ask the terminal for its background
+    // colour (OSC 11) once, now, before anything owns the screen. Only with a
+    // terminal on both ends: the reply arrives on stdin, and a pipe would
+    // never answer.
+    if (theme::follows_background(&theme) || theme == "terminal") && uses_background(&cli, color) {
         theme::detect::init_background(stdout_tty && std::io::stdin().is_terminal());
     }
 
