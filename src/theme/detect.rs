@@ -72,7 +72,7 @@ fn detect(allow_query: bool) -> Background {
             None => query_background(),
         }
     } else {
-        Err("skipped (not a terminal)".to_string())
+        Err("skipped (not a terminal, or a background job)".to_string())
     };
     let query_note = match &query {
         Ok(_) => "answered".to_string(),
@@ -170,6 +170,22 @@ fn query_done(buf: &[u8], past_deadline: bool, extended: &mut bool) -> bool {
 /// DA1 reply marks the point where an OSC 11 answer would already have come.
 const QUERY: &str = "\x1b]11;?\x07\x1b[c";
 
+/// Is this process a background job of the terminal on stdin (`ink … &`)?
+/// The kernel stops one that changes the terminal's mode (SIGTTOU), as the
+/// query does. No foreground group (-1, or 0 from another pid namespace)
+/// means the terminal does no job control on this process.
+#[cfg(unix)]
+pub fn is_background_job() -> bool {
+    // SAFETY: both only read process and terminal state.
+    let (foreground, own) = unsafe { (libc::tcgetpgrp(libc::STDIN_FILENO), libc::getpgrp()) };
+    foreground > 0 && foreground != own
+}
+
+#[cfg(not(unix))]
+pub fn is_background_job() -> bool {
+    false
+}
+
 /// Ask the terminal for its background colour; returns everything it sent
 /// back (the OSC 11 reply, if any, and the DA1 reply).
 #[cfg(unix)]
@@ -180,16 +196,6 @@ fn query_background() -> Result<String, String> {
 
     let stdin = std::io::stdin();
     let fd = stdin.as_raw_fd();
-
-    // A background job (`ink --plain README.md &`) that changes the terminal
-    // mode is stopped by the kernel (SIGTTOU) before it prints anything.
-    // No foreground group (-1, or 0 from another pid namespace) means the
-    // terminal does no job control on this process.
-    // SAFETY: both only read process and terminal state.
-    let (foreground, own) = unsafe { (libc::tcgetpgrp(fd), libc::getpgrp()) };
-    if foreground > 0 && foreground != own {
-        return Err("skipped (running in the background)".into());
-    }
 
     // Raw mode (no echo, no line buffering) for the duration of the query, so
     // the reply is neither printed nor held back until Enter. The guard puts

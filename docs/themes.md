@@ -43,7 +43,7 @@ So ink matches whatever scheme your terminal runs and looks right on light and d
 theme = "terminal"
 ```
 
-Alternate table rows and popups use a color a little lighter (dark background) or darker (light background) than your terminal background. ink asks the terminal for its background color at startup, as it does for [automatic light or dark](#automatic-light-or-dark). On a 256-color terminal the shade is the nearest gray. On a 16-color terminal, or when only `COLORFGBG` says whether the background is dark, ink uses "black" on a dark background and "white" on a light one. When nothing reports the background, rows and popups get no shade.
+Alternate table rows and popups use a color a little lighter (dark background) or darker (light background) than your terminal background. ink asks the terminal for its background color at startup, as it does for [automatic light or dark](#automatic-light-or-dark). On a 256-color terminal the shade is the nearest gray. On a 16-color terminal, or when only `COLORFGBG` says whether the background is dark, ink uses "black" on a dark background and "white" on a light one. When nothing reports the background, rows and popups get no shade. That includes picking `terminal` in the theme picker after starting in a theme with fixed colors: the shade appears the next time you start ink.
 
 One catch: muted text (borders, link URLs, comments) uses "bright black". A few schemes, Solarized Dark among them, set bright black to the background color, which hides that text. Pick another theme there, or copy `terminal` into a [custom theme](#custom-themes) and change those keys.
 
