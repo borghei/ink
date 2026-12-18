@@ -82,14 +82,26 @@ fn set_awaiting(since: Option<Instant>) {
     *AWAITING.write().unwrap_or_else(|e| e.into_inner()) = since;
 }
 
+/// An answer later than this is not coming, and the next question may be
+/// asked.
+const REPLY_LOST: Duration = Duration::from_secs(10);
+
 fn awaiting_since() -> Option<Instant> {
-    *AWAITING.read().unwrap_or_else(|e| e.into_inner())
+    AWAITING
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .filter(|since| since.elapsed() < REPLY_LOST)
+}
+
+/// The answer was cut short, or went to another program.
+pub(crate) fn forget_reply() {
+    set_awaiting(None);
 }
 
 /// Ask the terminal again, without waiting: the reader goes on, and the
 /// answer turns up among the key presses, however late (see
-/// `input::poll_input`). A terminal that has left a question unanswered is
-/// not asked another.
+/// `input::poll_input`). One question at a time, and none to a terminal
+/// that did not answer at startup.
 pub(crate) fn request_refresh() {
     use std::io::Write;
 

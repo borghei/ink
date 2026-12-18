@@ -2453,6 +2453,8 @@ fn run_suspended(
         .status();
     #[cfg(unix)]
     term_signal::resume();
+    // An answer later than that went to the editor.
+    theme::detect::forget_reply();
     let back = enter_tui(mouse_capture).and_then(|()| {
         // Everything on screen is gone: a fresh terminal has no previous
         // frame to diff against, so the next draw repaints every cell.
