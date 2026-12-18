@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Fixed
+- **`cat README.md | ink` takes keys on macOS.** The document showed, but every key was ignored, `q` included, and ink used a full CPU core until it was killed. The same went for any run with something other than the terminal on standard input.
 - **`ink README.md &` followed by `fg` opens the reader.** On macOS it exited with `Interrupted system call`. The reader and the file browser now wait for the foreground before they touch the terminal.
 
 ## 0.17.0 — 2026-12-18

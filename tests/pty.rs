@@ -311,6 +311,43 @@ fn a_reader_started_in_the_background_opens_after_fg() {
     assert!(query < up);
 }
 
+/// `cat README.md | ink`: the document is on stdin, the keys come from the
+/// terminal. On macOS they never arrived, and `q` did nothing.
+#[test]
+fn a_piped_document_still_takes_keys() {
+    for start in [
+        "cat \"$1\" | \"$0\" --image-protocol halfblocks",
+        "\"$0\" --image-protocol halfblocks \"$1\" < /dev/null",
+        "\"$0\" \"${1%/*}\" < /dev/null", // the file browser
+    ] {
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/test.md");
+        let mut quit = quit_when_up();
+        let s = run_program_in_pty(
+            "sh",
+            &[
+                "-c",
+                &format!("{start}; echo rc=$?"),
+                env!("CARGO_BIN_EXE_ink"),
+                fixture,
+            ],
+            &[],
+            100,
+            |out, t| quit(out, t).map(Reply::Type),
+        );
+        let text = String::from_utf8_lossy(&s.output);
+        assert!(text.contains("rc=0"), "{start}: did not quit: {text}");
+    }
+}
+
+/// The same, started in the background.
+#[test]
+fn a_piped_reader_started_in_the_background_opens_after_fg() {
+    let s = start_in_background_then_fg("cat \"$DOC\" | \"$INK\" --image-protocol halfblocks &");
+    let text = String::from_utf8_lossy(&s.output);
+    assert!(text.contains("rc=0"), "{text}");
+    assert!(contains(&s.output, b"\x1b[?1049h"), "{text}");
+}
+
 #[test]
 fn the_reader_uses_the_light_theme_and_leaves_no_reply_on_screen() {
     let mut osc = answer_osc11(b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c");

@@ -254,12 +254,53 @@ pub(crate) fn restore_terminal() -> io::Result<()> {
 /// [`restore_terminal`], shared by startup (reader and file browser) and the
 /// return from `$EDITOR`.
 pub(crate) fn enter_tui(mouse_capture: bool) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    terminal_on_stdin();
     enable_raw_mode()?;
     execute!(io::stdout(), crate::title::push(), EnterAlternateScreen)?;
     if mouse_capture {
         execute!(io::stdout(), EnableMouseCapture)?;
     }
     Ok(())
+}
+
+/// Put the terminal on stdin when something else is there (`cat a.md | ink`,
+/// already read to its end by now).
+///
+/// crossterm reads keys from stdin, or from `/dev/tty` when stdin is not a
+/// terminal. On macOS kqueue refuses `/dev/tty`, so every poll failed at once:
+/// no key ever arrived and the loop spun. It does take the terminal's own
+/// device (`/dev/ttys003`), which stdout names. If that fails, stdin stays as
+/// it was.
+#[cfg(target_os = "macos")]
+fn terminal_on_stdin() {
+    use std::io::IsTerminal;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    if io::stdin().is_terminal() {
+        return;
+    }
+    let mut name = [0u8; 1024];
+    // SAFETY: the buffer is valid for the length given; ttyname_r fills it
+    // with a NUL-terminated path or returns an error.
+    let rc = unsafe { libc::ttyname_r(libc::STDOUT_FILENO, name.as_mut_ptr().cast(), name.len()) };
+    let Ok(path) = std::ffi::CStr::from_bytes_until_nul(&name) else {
+        return;
+    };
+    if rc != 0 {
+        return;
+    }
+    let path = std::ffi::OsStr::from_bytes(path.to_bytes());
+    if let Ok(tty) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    {
+        // SAFETY: both descriptors are open; stdin now refers to the terminal
+        // and outlives `tty`, which closes its own descriptor here.
+        unsafe { libc::dup2(tty.as_raw_fd(), libc::STDIN_FILENO) };
+    }
 }
 
 /// Restore the terminal before a panic reaches the default handler.
